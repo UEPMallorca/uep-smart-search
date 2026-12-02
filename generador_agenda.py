@@ -161,22 +161,7 @@ def es_agenda_previa(evento):
     return any(t in titulo for t in TITULOS_IGNORAR)
 
 
-def es_d_any_anterior(evento, fechas_objetivo):
-    anys_valids = {str(f.year) for f in fechas_objetivo}
-    any_minim = min(f.year for f in fechas_objetivo)
-    anys_passats = [str(y) for y in range(2020, any_minim)]
-
-    texto = f"{evento.get('titol', '')} {evento.get('resum', '')} {evento.get('enllac', '')}".lower()
-    te_any_valid = any(re.search(rf"\b{y}\b", texto) for y in anys_valids)
-    te_any_passat = any(re.search(rf"\b{y}\b", texto) for y in anys_passats)
-
-    return te_any_passat and not te_any_valid
-
-
 def coincide_fecha(evento, fechas_objetivo):
-    if es_d_any_anterior(evento, fechas_objetivo):
-        return False
-
     texto = f"{evento.get('titol', '')} {evento.get('resum', '')}".lower()
     for f in fechas_objetivo:
         mes_cat = MESOS_CAT[f.month]
@@ -206,6 +191,7 @@ def extraer_ficha_web(url, max_chars=2500):
         }
         r = requests.get(url, headers=headers, timeout=15)
         if r.status_code != 200:
+            print(f"Avís HTTP {r.status_code} en {url}")
             return ""
         soup = BeautifulSoup(r.text, "html.parser")
         for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
@@ -214,7 +200,8 @@ def extraer_ficha_web(url, max_chars=2500):
         texto = contenedor.get_text(separator="\n", strip=True)
         lineas = [l.strip() for l in texto.splitlines() if len(l.strip()) > 2]
         return "\n".join(lineas)[:max_chars]
-    except Exception:
+    except Exception as e:
+        print(f"Error llegint {url}: {e}")
         return ""
 
 
@@ -234,11 +221,12 @@ def extreure_cartelleres_directes(tipo):
     blocs = []
     for nom, url in fonts:
         print(f"Llegint cartellera directa: {url}")
-        text = extraer_ficha_web(url, max_chars=10000)
+        text = extraer_ficha_web(url, max_chars=8000)
         if text:
+            print(f"  -> OK ({len(text)} caràcters). Mostra: {text[:150].replace(chr(10), ' ')}")
             blocs.append(f"=== CARTELLERA DIRECTA: {nom} ===\n{text}")
         else:
-            print(f"Avís: no s'ha pogut llegir text directe de {url}")
+            print(f"  -> BUIT: no s'ha pogut llegir text directe de {url}")
     return "\n\n".join(blocs)
 
 
@@ -403,6 +391,8 @@ def cargar_eventos_enriquecidos(fechas_objetivo, tipo):
             "enllac": enllac,
             "fitxa_completa": texto_web
         })
+
+    print(f"Total elements UEP! carregats (notícies + taquilla): {len(enriquecidos)}")
     return enriquecidos
 
 
@@ -515,87 +505,24 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
     )
 
 
-def consolidar_actes(client, eventos, dossier_externo, instruccion_filtro, fechas_objetivo):
-    """Converteix tot el dossier brut en una llista JSON neta, sense duplicats ni actes passats, perquè la redacció no n'ometi cap."""
+def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, dossier_externo=""):
     fecha_hoy = datetime.now().strftime("%d/%m/%Y")
     dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
 
-    dossier_brut = ""
+    dossier = ""
     for i, e in enumerate(eventos, 1):
-        dossier_brut += (
+        dossier += (
             f"=== ELEMENT UEP! {i} [{e['origen']}] ===\n"
             f"Títol: {e['titol']}\n"
-            f"Enllaç UEP!: {e['enllac']}\n"
-            f"Contingut:\n{e['fitxa_completa'] or e['resum']}\n\n"
+            f"Resum breu: {e['resum']}\n"
+            f"Enllaç: {e['enllac']}\n"
+            f"TEXT COMPLET DE LA PÀGINA:\n{e['fitxa_completa']}\n\n"
         )
 
     if dossier_externo:
-        dossier_brut += f"=== DOSSIER EXTERN I CARTELLERES ===\n{dossier_externo}\n"
-
-    prompt_consolidacio = f"""
-Avui és {fecha_hoy}.
-DATES VÀLIDES: {dies_permesos}.
-OBJECTIU: {instruccion_filtro}
-
-La teva única tasca és extreure TOTS els esdeveniments vàlids del dossier en un JSON estructurat, sense ometre'n cap ni resumir-los.
-
-REGLES ESTRICTES:
-1. Inclou ABSOLUTAMENT TOTS els actes confirmats que encaixin amb la disciplina demanada i amb les dates vàlides ({dies_permesos}) o exposicions vigents avui.
-2. DESCARTA qualsevol acte anterior a {fecha_hoy}, d'anys passats, fora de disciplina o d'Eivissa/Menorca/Formentera.
-3. Si un mateix acte apareix a UEP! i també al dossier extern, fusiona'l en UNA sola entrada conservant SEMPRE l'enllaç d'UEP! Mallorca.
-4. No incloguis mai enllaços ni mencions a mitjans externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). Només es permeten enllaços d'uepmallorca.app, entradas.uepmallorca.app o la web oficial pròpia de la sala/museu.
-
-Retorna EXCLUSIVAMENT un objecte JSON amb aquesta estructura:
-{{
-  "actes": [
-    {{
-      "titol": "Nom de l'obra, concert, exposició o llibre",
-      "protagonistes": "Artistes, companyia, direcció o autor/a",
-      "data": "Data exacta (o vigència)",
-      "hora": "Hora si consta (o buit)",
-      "espai": "Sala, teatre, museu o llibreria",
-      "municipi": "Municipi de Mallorca",
-      "preu": "Preu si consta (o buit)",
-      "enllac": "Enllaç d'UEP! o web oficial de la sala si consta (mai altres mitjans)",
-      "detalls": "Tota la informació rellevant disponible (sinopsi, estil, context) en 2-4 frases"
-    }}
-  ]
-}}
-"""
-    print("Consolidant i filtrant llista mestra d'actes...")
-    respuesta = client.chat.completions.create(
-        model="gpt-4o",
-        temperature=0.1,
-        max_tokens=8192,
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": prompt_consolidacio},
-            {"role": "user", "content": dossier_brut}
-        ]
-    )
-    dades = json.loads(respuesta.choices[0].message.content)
-    actes = dades.get("actes", [])
-    print(f"Total actes confirmats a la llista mestra: {len(actes)}")
-    for idx, a in enumerate(actes, 1):
-        print(f"  [{idx}/{len(actes)}] {a.get('titol')} — {a.get('espai')} ({a.get('municipi')}) | {a.get('data')}")
-    return actes
-
-
-def redactar_noticia_cat(client, actes_nets, instruccion_filtro, fechas_objetivo):
-    fecha_hoy = datetime.now().strftime("%d/%m/%Y")
-    dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
-    total = len(actes_nets)
-
-    llista_text = ""
-    for i, a in enumerate(actes_nets, 1):
-        llista_text += (
-            f"=== ACTE {i} DE {total} ===\n"
-            f"Títol: {a.get('titol', '')}\n"
-            f"Protagonistes: {a.get('protagonistes', '')}\n"
-            f"Data: {a.get('data', '')} | Hora: {a.get('hora', '')}\n"
-            f"Espai: {a.get('espai', '')} ({a.get('municipi', '')}) | Preu: {a.get('preu', '')}\n"
-            f"Enllaç: {a.get('enllac', '')}\n"
-            f"Detalls: {a.get('detalls', '')}\n\n"
+        dossier += (
+            "=== PROGRAMACIÓ EXTERNA I CARTELLERES DIRECTES DE MALLORCA ===\n"
+            f"{dossier_externo}\n\n"
         )
 
     prompt_sistema = f"""
@@ -604,23 +531,24 @@ Avui és {fecha_hoy}.
 DATES VÀLIDES: {dies_permesos}.
 OBJECTIU: {instruccion_filtro}
 
-A la llista adjunta hi ha EXACTAMENT {total} actes confirmats.
-REGLA NÚMERO 1 (OBLIGATÒRIA): HAS D'INCLOURE TOTS I CADA UN DELS {total} ACTES (de l'ACTE 1 fins a l'ACTE {total}) dins l'article. NO N'OMETIS NI UN SOL, NO N'ELIMINIS CAP PER ESCURÇAR EL TEXT I NO AGRUPIS DIVERSOS ACTES EN UNA SOLA FRASE TELEGRÀFICA.
+Redacta una notícia periodística d'agenda EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
 
-Redacta una notícia periodística d'agenda EXTENSA, RICA I DETALLADA en català. Dedica com a mínim 3 o 4 frases desenvolupades a cada acte (explicant de què tracta l'obra, concert, exposició o llibre, qui hi participa, i integrant dia, hora, sala, municipi i preu si consta). Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
-
-TRACTAMENT DE LA INFORMACIÓ:
-- Mirada periodística: Identifica el fet noticiable principal abans de redactar. Mantén un to clar, neutral, rigorós i imparcial. No emetis judicis de valor personals ni utilitzis la primera persona.
-- Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). Integra de manera natural els enllaços proporcionats a la llista amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>. No inventis mai enllaços ni dades.
-- Estructura: El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals.
+TRACTAMENT DE LA INFORMACIÓ I PRIORITAT ABSOLUTA:
+- PRIORITAT UEP! MALLORCA: Inclou TOTS i CADA UN dels elements marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA (uepmallorca.app)] que encaixin amb les dates vàlides ({dies_permesos}) i la disciplina demanada. NO n'ometis ni un sol.
+- Afegeix també TOTS els actes confirmats de les [CARTELLERES DIRECTES] i la [PROGRAMACIÓ EXTERNA] que caiguin dins d'aquestes dates ({dies_permesos}). Si un acte apareix a UEP! i també fora, fusiona'l mantenint SEMPRE l'enllaç d'UEP! Mallorca.
+- NO RESUMEIXIS: Dedica com a mínim 3 o 4 frases desenvolupades a cada proposta principal (explicant de què tracta l'obra, concert, exposició o llibre, qui hi participa, i integrant dia, hora, sala, municipi i preu si consta). PROHIBIT agrupar 3 o 4 espectacles en una sola frase telegràfica.
+- Control de dates i disciplina: Descarta qualsevol acte anterior a {fecha_hoy}, qualsevol acte fora de la disciplina demanada i qualsevol acte d'Eivissa, Menorca o Formentera.
+- Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives sense citar mai la font. Si un acte no té notícia a UEP!, remet únicament al nom de la sala/llibreria/museu (o a la seva web oficial si consta al dossier).
+- Mirada periodística i estructura: El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals. To clar, neutral i rigorós, sense primera persona.
 
 ESTIL DE REDACCIÓ:
 - Frases curtes, dinàmiques i fluides.
 - Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre de la cultura", "oferta variada", "promet emocionar" o "experiència única".
 - Noms propis, institucions i títols d'obres: mai traduïts ni adaptats; respecta l'original.
+- Integra els enllaços d'UEP! de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
 
 SEO I FORMATS (REGLES ESTRICTES):
-- Jerarquia de Subtítols (H2): Divideix els {total} actes en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
+- Jerarquia de Subtítols (H2): Divideix el text en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
 - SEO Local i Retenció visual: Aplica negretes (exclusivament amb <strong>...</strong>, mai asteriscos ** ni cites numèriques [1]) únicament a les entitats més importants: noms clau, municipis o espais culturals de Mallorca, i dates rellevants.
 - Densitat de Paraules Clau: Assegura't que el concepte clau aparegui al primer paràgraf i unes 2 vegades més al llarg del text.
 - NO afegeixis cap caixa ni secció de "Dades pràctiques" al final.
@@ -639,7 +567,7 @@ Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <
         max_tokens=8192,
         messages=[
             {"role": "system", "content": prompt_sistema},
-            {"role": "user", "content": llista_text}
+            {"role": "user", "content": dossier}
         ]
     )
     return limpiar_y_formatear_html(respuesta.choices[0].message.content)
@@ -711,13 +639,9 @@ if __name__ == "__main__":
     if not eventos and not dossier_externo:
         print("No s'han trobat esdeveniments per a aquest filtre.")
     else:
-        actes_nets = consolidar_actes(client, eventos, dossier_externo, instruccion, fechas)
-        if not actes_nets:
-            print("No han quedat actes confirmats després del filtre de dates i disciplina.")
-        else:
-            html_cat = redactar_noticia_cat(client, actes_nets, instruccion, fechas)
-            if html_cat:
-                enviar_borrador_wordpress(f"[ESBORRANY CAT] {titulo_cat}", html_cat)
-                html_es = adaptar_noticia_es(client, html_cat)
-                if html_es:
-                    enviar_borrador_wordpress(f"[BORRADOR ES] {titulo_es}", html_es)
+        html_cat = redactar_noticia_cat(client, eventos, instruccion, fechas, dossier_externo)
+        if html_cat:
+            enviar_borrador_wordpress(f"[ESBORRANY CAT] {titulo_cat}", html_cat)
+            html_es = adaptar_noticia_es(client, html_cat)
+            if html_es:
+                enviar_borrador_wordpress(f"[BORRADOR ES] {titulo_es}", html_es)
