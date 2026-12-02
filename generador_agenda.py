@@ -291,52 +291,99 @@ def configurar_formato(tipo):
         return (
             f"Presentacions de llibres i agenda literària a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
             f"Presentaciones de libros y agenda literaria en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
-            f"Selecciona EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades literàries a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. DESCARTA RADICALMENT qualsevol obra de teatre, concert, exposició o acte anterior a avui ({fechas[0].strftime('%d/%m/%Y')}).",
+            f"Selecciona EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades literàries a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}, i afegeix al final un bloc <h2> amb els darrers llibres recomanats o ressenyats a UEP! Mallorca (els elements marcats com a RECOMANACIÓ LITERÀRIA). DESCARTA RADICALMENT qualsevol obra de teatre, concert o acte anterior a avui ({fechas[0].strftime('%d/%m/%Y')}).",
             fechas
         )
     raise ValueError("Tipus no vàlid")
 
 
-def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
-    enriquecidos_wp = []
+def obtenir_id_categoria_wp(slug):
     try:
-        url = "https://uepmallorca.app/wp-json/wp/v2/posts"
+        url = "https://uepmallorca.app/wp-json/wp/v2/categories"
         headers = {"User-Agent": "Mozilla/5.0 (compatible; UEPMallorcaBot/1.0)"}
-        data_limit = (datetime.now() - timedelta(days=45)).strftime("%Y-%m-%dT00:00:00")
+        r = requests.get(url, headers=headers, params={"slug": slug}, timeout=15)
+        if r.status_code == 200 and r.json():
+            return r.json()[0]["id"]
+    except Exception as e:
+        print(f"Avís obtenint ID de categoria '{slug}': {e}")
+    return None
+
+
+def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
+    """Consulta directament les categories corresponents de uepmallorca.app via API de WordPress."""
+    mapa_categories = {
+        "exposiciones_semana": [("exposicions", 90, False)],
+        "teatro_semana": [("teatre", 45, True)],
+        "conciertos_semana": [("musica", 45, True)],
+        "literatura_semana": [("literatura", 30, False)],
+        "sabado": [("teatre", 45, True), ("musica", 45, True), ("literatura", 30, True), ("exposicions", 90, False)],
+        "domingo": [("teatre", 45, True), ("musica", 45, True), ("literatura", 30, True), ("exposicions", 90, False)],
+    }
+
+    enriquecidos_wp = []
+    urls_vistes = set()
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; UEPMallorcaBot/1.0)"}
+
+    for slug, dies_enrere, exigir_data in mapa_categories.get(tipo, []):
+        cat_id = obtenir_id_categoria_wp(slug)
+        if not cat_id:
+            print(f"Avís: no s'ha trobat la categoria WP '{slug}'.")
+            continue
+
+        data_limit = (datetime.now() - timedelta(days=dies_enrere)).strftime("%Y-%m-%dT00:00:00")
         params = {
-            "per_page": 60,
+            "categories": cat_id,
+            "per_page": 35,
             "status": "publish",
             "orderby": "date",
             "order": "desc",
             "after": data_limit
         }
-        r = requests.get(url, headers=headers, params=params, timeout=20)
-        if r.status_code != 200:
-            print(f"Avís: no s'han pogut llegir les notícies recents de WP (status {r.status_code}).")
-            return []
-
-        for post in r.json():
-            titol = BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
-            enllac = post.get("link", "")
-            contingut_html = post.get("content", {}).get("rendered", "")
-            texto_completo = BeautifulSoup(contingut_html, "html.parser").get_text(separator="\n", strip=True)
-            candidato = {"titol": titol, "resum": texto_completo, "enllac": enllac}
-
-            if es_agenda_previa(candidato) or not es_de_mallorca(candidato):
+        try:
+            r = requests.get("https://uepmallorca.app/wp-json/wp/v2/posts", headers=headers, params=params, timeout=20)
+            if r.status_code != 200:
+                print(f"Avís llegint categoria '{slug}' (status {r.status_code}).")
                 continue
-            if tipo == "literatura_semana" and not es_de_literatura(candidato):
-                continue
-            if coincide_fecha(candidato, fechas_objetivo):
-                print(f"Llegint [NOTÍCIA RECENT UEP!]: {titol} -> {enllac}")
+
+            posts = r.json()
+            print(f"Categoria WP '{slug}' (ID {cat_id}): {len(posts)} posts trobats en els darrers {dies_enrere} dies.")
+
+            for post in posts:
+                enllac = post.get("link", "")
+                if enllac and enllac.rstrip("/") in urls_vistes:
+                    continue
+
+                titol = BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
+                contingut_html = post.get("content", {}).get("rendered", "")
+                texto_completo = BeautifulSoup(contingut_html, "html.parser").get_text(separator="\n", strip=True)
+                candidato = {"titol": titol, "resum": texto_completo, "enllac": enllac}
+
+                if es_agenda_previa(candidato) or not es_de_mallorca(candidato):
+                    continue
+
+                coincideix = coincide_fecha(candidato, fechas_objetivo)
+                if exigir_data and not coincideix:
+                    continue
+
+                if enllac:
+                    urls_vistes.add(enllac.rstrip("/"))
+
+                if tipo == "literatura_semana" and not coincideix:
+                    origen = "RECOMANACIÓ LITERÀRIA (uepmallorca.app/category/literatura)"
+                else:
+                    origen = f"NOTÍCIA UEP! [{slug}] (uepmallorca.app)"
+
+                print(f"  -> Afegit [{origen}]: {titol}")
                 enriquecidos_wp.append({
-                    "origen": "NOTÍCIA (uepmallorca.app)",
+                    "origen": origen,
                     "titol": titol,
                     "resum": texto_completo[:350],
                     "enllac": enllac,
                     "fitxa_completa": texto_completo[:2500]
                 })
-    except Exception as e:
-        print(f"Avís llegint notícies recents de WP: {e}")
+        except Exception as e:
+            print(f"Avís llegint categoria '{slug}' de WP: {e}")
+
     return enriquecidos_wp
 
 
@@ -392,7 +439,7 @@ def cargar_eventos_enriquecidos(fechas_objetivo, tipo):
             "fitxa_completa": texto_web
         })
 
-    print(f"Total elements UEP! carregats (notícies + taquilla): {len(enriquecidos)}")
+    print(f"Total elements UEP! carregats (categories WP + taquilla): {len(enriquecidos)}")
     return enriquecidos
 
 
@@ -505,7 +552,7 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
     )
 
 
-def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, dossier_externo=""):
+def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, tipo, dossier_externo=""):
     fecha_hoy = datetime.now().strftime("%d/%m/%Y")
     dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
 
@@ -525,6 +572,12 @@ def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, d
             f"{dossier_externo}\n\n"
         )
 
+    extra_literatura = ""
+    if tipo == "literatura_semana":
+        extra_literatura = """
+- BLOC DE LLIBRES RECOMANATS: A més de les presentacions i actes literaris de la setmana, dedica el darrer bloc <h2> (per exemple, "Darreres recomanacions literàries") a destacar els llibres recomanats, novetats o entrevistes recents marcats com a [RECOMANACIÓ LITERÀRIA] al dossier d'UEP! Mallorca, integrant-hi els seus enllaços naturals. No incloguis actes passats dins aquest bloc, només recomanacions de lectura o novetats editorials recents.
+"""
+
     prompt_sistema = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
 Avui és {fecha_hoy}.
@@ -534,10 +587,10 @@ OBJECTIU: {instruccion_filtro}
 Redacta una notícia periodística d'agenda EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
 
 TRACTAMENT DE LA INFORMACIÓ I PRIORITAT ABSOLUTA:
-- PRIORITAT UEP! MALLORCA: Inclou TOTS i CADA UN dels elements marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA (uepmallorca.app)] que encaixin amb les dates vàlides ({dies_permesos}) i la disciplina demanada. NO n'ometis ni un sol.
+- PRIORITAT UEP! MALLORCA: Inclou TOTS i CADA UN dels elements marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA UEP!] que encaixin amb les dates vàlides ({dies_permesos}) o que siguin exposicions confirmades com a vigents avui ({fecha_hoy}). NO n'ometis ni un sol.
 - Afegeix també TOTS els actes confirmats de les [CARTELLERES DIRECTES] i la [PROGRAMACIÓ EXTERNA] que caiguin dins d'aquestes dates ({dies_permesos}). Si un acte apareix a UEP! i també fora, fusiona'l mantenint SEMPRE l'enllaç d'UEP! Mallorca.
-- NO RESUMEIXIS: Dedica com a mínim 3 o 4 frases desenvolupades a cada proposta principal (explicant de què tracta l'obra, concert, exposició o llibre, qui hi participa, i integrant dia, hora, sala, municipi i preu si consta). PROHIBIT agrupar 3 o 4 espectacles en una sola frase telegràfica.
-- Control de dates i disciplina: Descarta qualsevol acte anterior a {fecha_hoy}, qualsevol acte fora de la disciplina demanada i qualsevol acte d'Eivissa, Menorca o Formentera.
+{extra_literatura}- NO RESUMEIXIS: Dedica com a mínim 3 o 4 frases desenvolupades a cada proposta principal (explicant de què tracta l'obra, concert, exposició o llibre, qui hi participa, i integrant dia, hora, sala, municipi i preu si consta). PROHIBIT agrupar 3 o 4 espectacles en una sola frase telegràfica.
+- Control de dates i disciplina: Descarta qualsevol acte anterior a {fecha_hoy} (llevat d'exposicions vigents o recomanacions literàries recents en literatura_semana), qualsevol acte fora de la disciplina demanada i qualsevol acte d'Eivissa, Menorca o Formentera.
 - Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives sense citar mai la font. Si un acte no té notícia a UEP!, remet únicament al nom de la sala/llibreria/museu (o a la seva web oficial si consta al dossier).
 - Mirada periodística i estructura: El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals. To clar, neutral i rigorós, sense primera persona.
 
@@ -639,7 +692,7 @@ if __name__ == "__main__":
     if not eventos and not dossier_externo:
         print("No s'han trobat esdeveniments per a aquest filtre.")
     else:
-        html_cat = redactar_noticia_cat(client, eventos, instruccion, fechas, dossier_externo)
+        html_cat = redactar_noticia_cat(client, eventos, instruccion, fechas, args.tipus, dossier_externo)
         if html_cat:
             enviar_borrador_wordpress(f"[ESBORRANY CAT] {titulo_cat}", html_cat)
             html_es = adaptar_noticia_es(client, html_cat)
