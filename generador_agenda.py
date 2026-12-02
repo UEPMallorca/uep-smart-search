@@ -51,23 +51,36 @@ SALAS_MUSICA_PALMA = [
 ]
 
 SALAS_MUSICA_PART_FORANA = [
-    "Factoria de So (Santa Maria)", "Auditori d'Alcúdia", "Auditori de Manacor",
+    "Factoria de So (Santa Maria)", "Auditori d'Alcúdia", "Teatre de Manacor (teatredemanacor.cat)",
     "Teatre Principal d'Inca", "Teatre de Lloseta", "Auditori de Porreres",
     "Auditori Sa Màniga (Cala Millor)", "Teatre d'Artà", "Teatre de Petra",
     "Espai 36 (Sant Llorenç)"
 ]
 
 SALAS_TEATRO_PALMA = [
-    "Teatre Principal de Palma", "Teatre del Mar", "Teatre Xesc Forteza",
-    "Teatre Mar i Terra", "Teatre Sans", "Teatre Municipal Catalina Valls",
-    "Auditorium de Palma (auditoriumpalma.com/ca/)", "Trui Teatre", "Sala Assaig"
+    "Teatre Principal de Palma (teatreprincipal.com)",
+    "Teatre del Mar (teatredelmar.com)",
+    "Auditorium de Palma (auditoriumpalma.com/ca/)",
+    "Teatre Xesc Forteza (palmacultura.cat)",
+    "Teatre Mar i Terra (palmacultura.cat)",
+    "Teatre Municipal Catalina Valls",
+    "Teatre Sans (teatresans.com)",
+    "Trui Teatre (truiteatre.es)",
+    "Sala Assaig"
 ]
 
 SALAS_TEATRO_PART_FORANA = [
-    "Auditori de Manacor", "Teatre Principal d'Inca", "Teatre de Lloseta",
-    "Teatre d'Artà", "Auditori d'Alcúdia", "Auditori de Porreres",
-    "Auditori Sa Màniga (Cala Millor)", "Teatre de Petra", "Teatre de Capdepera",
-    "Auditori de Peguera", "Teatre Sa Teulera (Andratx)"
+    "Teatre de Manacor (teatredemanacor.cat)",
+    "Teatre Principal d'Inca (teatreprincipalinca.com)",
+    "Teatre de Lloseta",
+    "Teatre d'Artà (teatredarta.cat)",
+    "Auditori d'Alcúdia (auditorialcudia.net)",
+    "Auditori de Porreres",
+    "Auditori Sa Màniga (Cala Millor)",
+    "Teatre de Petra",
+    "Teatre de Capdepera",
+    "Auditori de Peguera",
+    "Teatre Sa Teulera (Andratx)"
 ]
 
 MUSEUS_EXPOSICIONS_PALMA = [
@@ -115,18 +128,22 @@ EDITORIALS_MALLORCA = [
 ]
 
 ESPAIS_AGENDA_PALMA = [
-    "Teatre Principal de Palma", "Auditorium de Palma (auditoriumpalma.com/ca/)", "Es Gremi",
-    "Teatre Xesc Forteza", "Teatre del Mar", "Teatre Mar i Terra",
+    "Teatre Principal de Palma", "Auditorium de Palma (auditoriumpalma.com/ca/)",
+    "Teatre del Mar", "Es Gremi", "Teatre Xesc Forteza", "Teatre Mar i Terra",
     "Es Baluard", "Casal Solleric", "CaixaForum Palma", "Fundació Miró Mallorca",
     "Art Palma Contemporani", "PalmaCultura", "CineCiutat", "La Misericòrdia"
 ]
 
 ESPAIS_AGENDA_PART_FORANA = [
-    "Auditori de Manacor", "Teatre Principal d'Inca", "Auditori d'Alcúdia",
-    "Teatre de Lloseta", "Teatre d'Artà", "Auditori de Porreres",
-    "Auditori Sa Màniga (Cala Millor)", "Factoria de So (Santa Maria)",
-    "CCA Andratx (ccandratx.eu)", "Auditori de Peguera"
+    "Teatre de Manacor (teatredemanacor.cat)", "Teatre Principal d'Inca",
+    "Auditori d'Alcúdia", "Teatre de Lloseta", "Teatre d'Artà",
+    "Auditori de Porreres", "Auditori Sa Màniga (Cala Millor)",
+    "Factoria de So (Santa Maria)", "CCA Andratx (ccandratx.eu)", "Auditori de Peguera"
 ]
+
+
+def dividir_en_blocs(llista, mida=3):
+    return [llista[i:i + mida] for i in range(0, len(llista), mida)]
 
 
 def es_de_mallorca(evento):
@@ -145,7 +162,6 @@ def es_agenda_previa(evento):
 
 
 def es_d_any_anterior(evento, fechas_objetivo):
-    """Descarta elements que pertanyin a anys anteriors al rang objectiu."""
     anys_valids = {str(f.year) for f in fechas_objetivo}
     any_minim = min(f.year for f in fechas_objetivo)
     anys_passats = [str(y) for y in range(2020, any_minim)]
@@ -203,7 +219,6 @@ def extraer_ficha_web(url, max_chars=2500):
 
 
 def extreure_cartelleres_directes(tipo):
-    """Llegeix directament l'HTML de webs clau segons el tipus d'agenda."""
     if tipo == "literatura_semana":
         fonts = [
             ("FUNDACIÓ MALLORCA LITERÀRIA (web oficial: https://www.mallorcaliteraria.cat/ca/agenda)", "https://www.mallorcaliteraria.cat/ca/agenda"),
@@ -219,7 +234,7 @@ def extreure_cartelleres_directes(tipo):
     blocs = []
     for nom, url in fonts:
         print(f"Llegint cartellera directa: {url}")
-        text = extraer_ficha_web(url, max_chars=6000)
+        text = extraer_ficha_web(url, max_chars=10000)
         if text:
             blocs.append(f"=== CARTELLERA DIRECTA: {nom} ===\n{text}")
         else:
@@ -295,7 +310,6 @@ def configurar_formato(tipo):
 
 
 def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
-    """Consulta en directe les notícies publicades en els darrers 45 dies a uepmallorca.app."""
     enriquecidos_wp = []
     try:
         url = "https://uepmallorca.app/wp-json/wp/v2/posts"
@@ -392,7 +406,7 @@ def cargar_eventos_enriquecidos(fechas_objetivo, tipo):
     return enriquecidos
 
 
-def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False):
+def _fer_cerca_bloc(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False):
     salas_str = ", ".join(llista_sales)
     avui_str = datetime.now().strftime("%d/%m/%Y")
     any_actual = fechas_objetivo[0].year
@@ -403,39 +417,48 @@ def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llist
         restriccio_extra = """
 FILTRE LITERARI ESTRICTE:
 - Cerca EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades sobre llibres.
-- PROHIBIT incloure obres de teatre, concerts, exposicions d'art o altres actes culturals encara que es facin al mateix centre cultural.
+- PROHIBIT incloure obres de teatre, concerts, exposicions d'art o altres actes culturals.
 """
 
     prompt_cerca = f"""
 AVUI ÉS {avui_str}.
-Fes una cerca a internet de la programació FUTURA I CONFIRMADA de {disciplina} a {zona} (Mallorca) {rang_dates}.
-Revisa especialment les webs oficials d'aquests espais culturals: {salas_str}.
+Cerca a internet la programació FUTURA I CONFIRMADA de {disciplina} per a CADA UN d'aquests espais concrets de Mallorca ({zona}) {rang_dates}:
+{salas_str}
 {restriccio_extra}
-REGLA CRÍTICA DE DATES (MÀXIMA PRIORITAT):
-- Només són vàlids els actes que tinguin lloc en aquestes dates exactes: {dies_permesos}.
-- DESCARTA AUTOMÀTICAMENT qualsevol acte que ja hagi passat (anterior a {avui_str}) o que sigui d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
-- Si un resultat de cerca no indica clarament l'any {any_actual} o tens dubtes de si ja s'ha celebrat, DESCARTA'L. Val més retornar 3 actes 100% vigents que incloure'n un de passat.
+REGLA CRÍTICA DE DATES:
+- Només són vàlids els actes dins aquestes dates exactes: {dies_permesos}.
+- DESCARTA qualsevol acte anterior a {avui_str} o d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
 - Descarta qualsevol acte d'Eivissa, Menorca o Formentera.
 
-REGLA ESTRICTA DE FONTS:
-- Prioritza sempre la informació de les webs oficials de les llibreries, sales, museus, galeries, editorials o ajuntaments.
-- PROHIBIT incloure referències, atribucions ni frases com "Més informació a..." apuntant a altres mitjans de comunicació, revistes o portals culturals externs (mai youthing.es, bonart.cat, diariodemallorca, ultimahora, dbalears, arabalears, mallorcadiario, artsmallorca, etc.).
+REGLA DE FONTS:
+- Revisa específicament la programació de CADA espai de la llista (no te'n saltis cap).
+- PROHIBIT citar o enllaçar altres mitjans o portals externs (mai youthing.es, bonart.cat, diariodemallorca, ultimahora, dbalears, arabalears, mallorcadiario, artsmallorca, etc.).
 
-Per a CADA proposta confirmada dins d'aquestes dates, indica:
-- Nom de l'autor/a, títol del llibre o obra, editorial (si és literatura) o artista/companyia.
-- Data exacta amb dia/mes/any ({any_actual}) i hora si consta.
-- Llibreria, biblioteca, sala, museu o galeria, municipi de Mallorca i preu si consta.
-- Breu descripció (2-3 frases sobre la proposta).
+Per a CADA espectacle/acte confirmat, indica:
+- Títol, autor/a, director/a o companyia/artista.
+- Data exacta amb any ({any_actual}) i hora.
+- Sala/espai, municipi i preu si consta.
+- Sinopsi o descripció de 2-3 frases.
 
-No escriguis cap notícia encara, només el dossier verificat.
+Si d'algun espai concret no hi ha programació confirmada en aquestes dates, no t'inventis res.
 """
-    print(f"Cercant programació externa [{zona}] ({rang_dates})...")
+    print(f"Cercant [{zona}] -> {salas_str}")
     response = client.responses.create(
         model="gpt-4o",
         tools=[{"type": "web_search"}],
         input=prompt_cerca
     )
     return response.output_text
+
+
+def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, mida_bloc=3):
+    """Divideix les sales en blocs petits perquè web_search revisi realment cada sala."""
+    resultats = []
+    for bloc in dividir_en_blocs(llista_sales, mida=mida_bloc):
+        res = _fer_cerca_bloc(client, disciplina, rang_dates, fechas_objetivo, zona, bloc, nomes_literatura=nomes_literatura)
+        if res:
+            resultats.append(res)
+    return "\n\n".join(resultats)
 
 
 def cercar_agenda_externa(client, tipo, fechas_objetivo):
@@ -448,9 +471,9 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
 
     if tipo == "literatura_semana":
         disc_lit = "presentacions de llibres, signatures d'autors, recitals poètics i clubs de lectura"
-        d_palma = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Llibreries i biblioteques de Palma", LLIBRERIES_I_CENTRES_PALMA, nomes_literatura=True)
-        d_forana = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Part Forana de Mallorca i Fundació Mallorca Literària", ESPAIS_LITERATURA_PART_FORANA, nomes_literatura=True)
-        d_edit = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Presentacions de llibres d'editorials de Mallorca", EDITORIALS_MALLORCA, nomes_literatura=True)
+        d_palma = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Palma", LLIBRERIES_I_CENTRES_PALMA, nomes_literatura=True, mida_bloc=4)
+        d_forana = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Part Forana", ESPAIS_LITERATURA_PART_FORANA, nomes_literatura=True, mida_bloc=4)
+        d_edit = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Editorials", EDITORIALS_MALLORCA, nomes_literatura=True, mida_bloc=4)
         return (
             f"--- CARTELLERA DIRECTA MALLORCA LITERÀRIA ---\n{cartelleres_directes}\n\n"
             f"--- LLIBRERIES I BIBLIOTEQUES DE PALMA ---\n{d_palma}\n\n"
@@ -460,9 +483,9 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
 
     if tipo == "exposiciones_semana":
         disc_expo = "exposicions d'art contemporani, fotografia, escultura i inauguracions (tant noves inauguracions com mostres vigents)"
-        d_museus = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Museus i centres culturals de Palma", MUSEUS_EXPOSICIONS_PALMA)
-        d_galeries = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Galeries d'Art Palma Contemporani", GALERIES_ART_PALMA)
-        d_forana = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "la Part Forana de Mallorca", SALAS_EXPOSICIONS_PART_FORANA)
+        d_museus = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Museus de Palma", MUSEUS_EXPOSICIONS_PALMA, mida_bloc=4)
+        d_galeries = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Galeries Art Palma", GALERIES_ART_PALMA, mida_bloc=5)
+        d_forana = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Part Forana", SALAS_EXPOSICIONS_PART_FORANA, mida_bloc=4)
         return (
             f"--- CARTELLERES DIRECTES (AUDITORIUM I YOUTHING) ---\n{cartelleres_directes}\n\n"
             f"--- MUSEUS DE PALMA ---\n{d_museus}\n\n"
@@ -483,8 +506,8 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
         sales_palma = ESPAIS_AGENDA_PALMA
         sales_forana = ESPAIS_AGENDA_PART_FORANA
 
-    dossier_palma = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Palma", sales_palma)
-    dossier_forana = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "la Part Forana de Mallorca", sales_forana)
+    dossier_palma = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Palma", sales_palma, mida_bloc=3)
+    dossier_forana = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Part Forana", sales_forana, mida_bloc=3)
 
     return (
         f"--- CARTELLERES DIRECTES ---\n{cartelleres_directes}\n\n"
@@ -519,37 +542,32 @@ Avui és {fecha_hoy}.
 DATES VÀLIDES PER A AQUESTA AGENDA: {dies_permesos}.
 OBJECTIU: {instruccion_filtro}
 
-Redacta una notícia periodística d'agenda en català a partir del dossier complet proporcionat. Aprofita al màxim tot el material del dossier que encaixi ESTRICTAMENT amb la disciplina i les dates vàlides. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+Redacta una notícia periodística d'agenda EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
 
-TRACTAMENT DE LA INFORMACIÓ I PRIORITAT DE FONTS:
-- Control estricte de dates: VERIFICA la data de cada acte abans d'incloure'l. DESCARTA COMPLETAMENT qualsevol acte anterior a {fecha_hoy}, qualsevol acte d'anys passats o qualsevol acte que no caigui dins d'aquestes dates: {dies_permesos} (llevat d'exposicions confirmades com a vigents avui).
-- Mirada periodística: Identifica el fet noticiable principal abans de redactar. Aquest fet ha de marcar l'enfocament del lead i l'ordre de la informació. Mantén un to clar, neutral, rigorós i imparcial. No emetis judicis de valor personals ni utilitzis la primera persona.
-- Base estricta i rigor temàtic: Inclou TOTS els actes marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA (uepmallorca.app)] que encaixin ESTRICTAMENT amb les dates vàlides i la disciplina demanada, i afegeix TOTS els actes confirmats de les [CARTELLERES DIRECTES] i la [PROGRAMACIÓ EXTERNA] que també hi encaixin. Si un acte del dossier NO pertany a la disciplina demanada o ja ha passat, DESCARTA'L COMPLETAMENT encara que l'article quedi més curt. Si un acte apareix a UEP! i també fora, fusiona'l en un sol paràgraf mantenint SEMPRE l'enllaç d'UEP! Mallorca. NO inventis fets, NO facis suposicions i NO afegeixis dades que no figurin al dossier. Descarta qualsevol acte d'Eivissa, Menorca o Formentera.
-- Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives (acte, data, hora, lloc, preu), redactades amb les teves pròpies paraules i sense citar mai la font. Si un acte no té notícia a UEP! Mallorca, remet únicament al nom de la llibreria, biblioteca, sala, museu o galeria (o a la seva web oficial si consta al dossier).
-- Estructura: Aplica la piràmide invertida. El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals de la jornada o setmana.
+TRACTAMENT DE LA INFORMACIÓ I EXTENSIÓ OBLIGATÒRIA:
+- Control estricte de dates: VERIFICA la data de cada acte abans d'incloure'l. DESCARTA COMPLETAMENT qualsevol acte anterior a {fecha_hoy}, qualsevol acte d'anys passats o que no caigui dins: {dies_permesos} (llevat d'exposicions confirmades com a vigents avui).
+- NO RESUMEIXIS NI RETALLIS ACTES: Inclou TOTS els esdeveniments vàlids del dossier (tant d'UEP! com de les sales de Palma i la Part Forana). Dedica un desenvolupament real (mínim 3-4 frases per cada proposta principal) explicant de què tracta l'obra, concert, exposició o llibre, qui la dirigeix o protagonitza, i integrant dia, hora, sala, municipi i preu si consta. PROHIBIT agrupar 3 o 4 espectacles en una sola frase telegràfica.
+- Mirada periodística: Identifica el fet noticiable principal abans de redactar. Mantén un to clar, neutral, rigorós i imparcial. No emetis judicis de valor personals ni utilitzis la primera persona.
+- Prioritat UEP! i zero citacions d'altres mitjans: Si un acte apareix a [TAQUILLA] o [NOTÍCIA] d'UEP! i també al dossier extern, fusiona'l mantenint SEMPRE l'enllaç d'UEP! Mallorca. PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives sense citar mai la font. Si un acte no té notícia a UEP!, remet únicament al nom de la sala/llibreria/museu (o a la seva web oficial si consta al dossier).
+- Rigor absolut: NO inventis dades. Descarta qualsevol acte que no pertanyi a la disciplina demanada o que sigui d'Eivissa, Menorca o Formentera.
+- Estructura: Aplica la piràmide invertida. El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals.
 
 ESTIL DE REDACCIÓ:
 - Frases curtes, dinàmiques i fluides.
 - Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre de la cultura", "oferta variada", "promet emocionar" o "experiència única".
 - Noms propis, institucions i títols d'obres: mai traduïts ni adaptats; respecta l'original.
-- Integra els enllaços de compra i de notícies d'UEP! de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
+- Integra els enllaços d'UEP! de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
 
 SEO I FORMATS (REGLES ESTRICTES):
-- Jerarquia de Subtítols (H2): Divideix el text lògicament en grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives que responguin a la intenció de cerca del lector. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
-- SEO Local i Retenció visual: Aplica negretes (exclusivament amb <strong>...</strong>, mai asteriscos ** ni cites numèriques [1]) únicament a les entitats més importants: noms de persones clau, municipis o espais culturals de Mallorca, i dates rellevants.
-- Densitat de Paraules Clau: Identifica la temàtica principal i assegura't que el concepte clau aparegui de forma natural al primer paràgraf i unes 2 vegades més al llarg del text.
-- NO afegeixis cap caixa ni secció de "Dades pràctiques" al final; integra totes les dades (dia, hora, sala, municipi, preu) dins dels paràgrafs (<p>).
+- Jerarquia de Subtítols (H2): Divideix el text en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
+- SEO Local i Retenció visual: Aplica negretes (exclusivament amb <strong>...</strong>, mai asteriscos ** ni cites numèriques [1]) únicament a les entitats més importants: noms clau, municipis o espais culturals de Mallorca, i dates rellevants.
+- Densitat de Paraules Clau: Assegura't que el concepte clau aparegui al primer paràgraf i unes 2 vegades més al llarg del text.
+- NO afegeixis cap caixa ni secció de "Dades pràctiques" al final.
 
 BLOC DE REDACCIÓ AL FINAL (separat per <hr>):
-- Propostes de Titular: Genera 3 opcions de titular (màxim 60 caràcters) que fugin absolutament del to institucional o d'agenda plana però il·lustrin el contingut:
-  1) Purament periodístic.
-  2) Optimitzat per a Google Discover (suggerent, que convidi al clic sense ser clickbait).
-  3) Enfocat en la paraula clau (SEO).
+- Propostes de Titular: 3 opcions (màx. 60 caràcters) fugint del to institucional o d'agenda plana: 1) Periodístic, 2) Google Discover, 3) SEO.
 - Meta descripció: Màxim 140 caràcters incloent la paraula clau principal.
-- Xarxes Socials: Redacta un post adaptat per a Instagram, Facebook, Threads i Bluesky.
-  - Threads i Bluesky: Màxim 280 caràcters, directes i informatius.
-  - Instagram i Facebook: To natural i fluid.
-  - Regla general RRSS: No utilitzis la fórmula "llegeix més" ni un to excessivament promocional. Inclou 3 o 4 etiquetes (hashtags) rellevants i locals.
+- Xarxes Socials: Posts per a Instagram, Facebook, Threads i Bluesky (Threads/Bluesky màx. 280 caràcters; Instagram/Facebook to natural; sense "llegeix més"; 3-4 hashtags locals).
 
 Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <body>).
 """
