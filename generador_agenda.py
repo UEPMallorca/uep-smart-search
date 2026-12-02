@@ -452,7 +452,6 @@ Si d'algun espai concret no hi ha programació confirmada en aquestes dates, no 
 
 
 def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, mida_bloc=3):
-    """Divideix les sales en blocs petits perquè web_search revisi realment cada sala."""
     resultats = []
     for bloc in dividir_en_blocs(llista_sales, mida=mida_bloc):
         res = _fer_cerca_bloc(client, disciplina, rang_dates, fechas_objetivo, zona, bloc, nomes_literatura=nomes_literatura)
@@ -516,50 +515,112 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
     )
 
 
-def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, dossier_externo=""):
+def consolidar_actes(client, eventos, dossier_externo, instruccion_filtro, fechas_objetivo):
+    """Converteix tot el dossier brut en una llista JSON neta, sense duplicats ni actes passats, perquè la redacció no n'ometi cap."""
     fecha_hoy = datetime.now().strftime("%d/%m/%Y")
     dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
 
-    dossier = ""
+    dossier_brut = ""
     for i, e in enumerate(eventos, 1):
-        dossier += (
-            f"=== ELEMENT {i} [{e['origen']}] ===\n"
+        dossier_brut += (
+            f"=== ELEMENT UEP! {i} [{e['origen']}] ===\n"
             f"Títol: {e['titol']}\n"
-            f"Resum breu: {e['resum']}\n"
-            f"Enllaç: {e['enllac']}\n"
-            f"TEXT COMPLET DE LA PÀGINA:\n{e['fitxa_completa']}\n\n"
+            f"Enllaç UEP!: {e['enllac']}\n"
+            f"Contingut:\n{e['fitxa_completa'] or e['resum']}\n\n"
         )
 
     if dossier_externo:
-        dossier += (
-            "=== PROGRAMACIÓ EXTERNA I CARTELLERES DIRECTES DE MALLORCA ===\n"
-            f"{dossier_externo}\n\n"
+        dossier_brut += f"=== DOSSIER EXTERN I CARTELLERES ===\n{dossier_externo}\n"
+
+    prompt_consolidacio = f"""
+Avui és {fecha_hoy}.
+DATES VÀLIDES: {dies_permesos}.
+OBJECTIU: {instruccion_filtro}
+
+La teva única tasca és extreure TOTS els esdeveniments vàlids del dossier en un JSON estructurat, sense ometre'n cap ni resumir-los.
+
+REGLES ESTRICTES:
+1. Inclou ABSOLUTAMENT TOTS els actes confirmats que encaixin amb la disciplina demanada i amb les dates vàlides ({dies_permesos}) o exposicions vigents avui.
+2. DESCARTA qualsevol acte anterior a {fecha_hoy}, d'anys passats, fora de disciplina o d'Eivissa/Menorca/Formentera.
+3. Si un mateix acte apareix a UEP! i també al dossier extern, fusiona'l en UNA sola entrada conservant SEMPRE l'enllaç d'UEP! Mallorca.
+4. No incloguis mai enllaços ni mencions a mitjans externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). Només es permeten enllaços d'uepmallorca.app, entradas.uepmallorca.app o la web oficial pròpia de la sala/museu.
+
+Retorna EXCLUSIVAMENT un objecte JSON amb aquesta estructura:
+{{
+  "actes": [
+    {{
+      "titol": "Nom de l'obra, concert, exposició o llibre",
+      "protagonistes": "Artistes, companyia, direcció o autor/a",
+      "data": "Data exacta (o vigència)",
+      "hora": "Hora si consta (o buit)",
+      "espai": "Sala, teatre, museu o llibreria",
+      "municipi": "Municipi de Mallorca",
+      "preu": "Preu si consta (o buit)",
+      "enllac": "Enllaç d'UEP! o web oficial de la sala si consta (mai altres mitjans)",
+      "detalls": "Tota la informació rellevant disponible (sinopsi, estil, context) en 2-4 frases"
+    }}
+  ]
+}}
+"""
+    print("Consolidant i filtrant llista mestra d'actes...")
+    respuesta = client.chat.completions.create(
+        model="gpt-4o",
+        temperature=0.1,
+        max_tokens=8192,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": prompt_consolidacio},
+            {"role": "user", "content": dossier_brut}
+        ]
+    )
+    dades = json.loads(respuesta.choices[0].message.content)
+    actes = dades.get("actes", [])
+    print(f"Total actes confirmats a la llista mestra: {len(actes)}")
+    for idx, a in enumerate(actes, 1):
+        print(f"  [{idx}/{len(actes)}] {a.get('titol')} — {a.get('espai')} ({a.get('municipi')}) | {a.get('data')}")
+    return actes
+
+
+def redactar_noticia_cat(client, actes_nets, instruccion_filtro, fechas_objetivo):
+    fecha_hoy = datetime.now().strftime("%d/%m/%Y")
+    dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
+    total = len(actes_nets)
+
+    llista_text = ""
+    for i, a in enumerate(actes_nets, 1):
+        llista_text += (
+            f"=== ACTE {i} DE {total} ===\n"
+            f"Títol: {a.get('titol', '')}\n"
+            f"Protagonistes: {a.get('protagonistes', '')}\n"
+            f"Data: {a.get('data', '')} | Hora: {a.get('hora', '')}\n"
+            f"Espai: {a.get('espai', '')} ({a.get('municipi', '')}) | Preu: {a.get('preu', '')}\n"
+            f"Enllaç: {a.get('enllac', '')}\n"
+            f"Detalls: {a.get('detalls', '')}\n\n"
         )
 
     prompt_sistema = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
 Avui és {fecha_hoy}.
-DATES VÀLIDES PER A AQUESTA AGENDA: {dies_permesos}.
+DATES VÀLIDES: {dies_permesos}.
 OBJECTIU: {instruccion_filtro}
 
-Redacta una notícia periodística d'agenda EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+A la llista adjunta hi ha EXACTAMENT {total} actes confirmats.
+REGLA NÚMERO 1 (OBLIGATÒRIA): HAS D'INCLOURE TOTS I CADA UN DELS {total} ACTES (de l'ACTE 1 fins a l'ACTE {total}) dins l'article. NO N'OMETIS NI UN SOL, NO N'ELIMINIS CAP PER ESCURÇAR EL TEXT I NO AGRUPIS DIVERSOS ACTES EN UNA SOLA FRASE TELEGRÀFICA.
 
-TRACTAMENT DE LA INFORMACIÓ I EXTENSIÓ OBLIGATÒRIA:
-- Control estricte de dates: VERIFICA la data de cada acte abans d'incloure'l. DESCARTA COMPLETAMENT qualsevol acte anterior a {fecha_hoy}, qualsevol acte d'anys passats o que no caigui dins: {dies_permesos} (llevat d'exposicions confirmades com a vigents avui).
-- NO RESUMEIXIS NI RETALLIS ACTES: Inclou TOTS els esdeveniments vàlids del dossier (tant d'UEP! com de les sales de Palma i la Part Forana). Dedica un desenvolupament real (mínim 3-4 frases per cada proposta principal) explicant de què tracta l'obra, concert, exposició o llibre, qui la dirigeix o protagonitza, i integrant dia, hora, sala, municipi i preu si consta. PROHIBIT agrupar 3 o 4 espectacles en una sola frase telegràfica.
+Redacta una notícia periodística d'agenda EXTENSA, RICA I DETALLADA en català. Dedica com a mínim 3 o 4 frases desenvolupades a cada acte (explicant de què tracta l'obra, concert, exposició o llibre, qui hi participa, i integrant dia, hora, sala, municipi i preu si consta). Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+
+TRACTAMENT DE LA INFORMACIÓ:
 - Mirada periodística: Identifica el fet noticiable principal abans de redactar. Mantén un to clar, neutral, rigorós i imparcial. No emetis judicis de valor personals ni utilitzis la primera persona.
-- Prioritat UEP! i zero citacions d'altres mitjans: Si un acte apareix a [TAQUILLA] o [NOTÍCIA] d'UEP! i també al dossier extern, fusiona'l mantenint SEMPRE l'enllaç d'UEP! Mallorca. PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives sense citar mai la font. Si un acte no té notícia a UEP!, remet únicament al nom de la sala/llibreria/museu (o a la seva web oficial si consta al dossier).
-- Rigor absolut: NO inventis dades. Descarta qualsevol acte que no pertanyi a la disciplina demanada o que sigui d'Eivissa, Menorca o Formentera.
-- Estructura: Aplica la piràmide invertida. El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals.
+- Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). Integra de manera natural els enllaços proporcionats a la llista amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>. No inventis mai enllaços ni dades.
+- Estructura: El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals.
 
 ESTIL DE REDACCIÓ:
 - Frases curtes, dinàmiques i fluides.
 - Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre de la cultura", "oferta variada", "promet emocionar" o "experiència única".
 - Noms propis, institucions i títols d'obres: mai traduïts ni adaptats; respecta l'original.
-- Integra els enllaços d'UEP! de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
 
 SEO I FORMATS (REGLES ESTRICTES):
-- Jerarquia de Subtítols (H2): Divideix el text en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
+- Jerarquia de Subtítols (H2): Divideix els {total} actes en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
 - SEO Local i Retenció visual: Aplica negretes (exclusivament amb <strong>...</strong>, mai asteriscos ** ni cites numèriques [1]) únicament a les entitats més importants: noms clau, municipis o espais culturals de Mallorca, i dates rellevants.
 - Densitat de Paraules Clau: Assegura't que el concepte clau aparegui al primer paràgraf i unes 2 vegades més al llarg del text.
 - NO afegeixis cap caixa ni secció de "Dades pràctiques" al final.
@@ -575,10 +636,10 @@ Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <
     respuesta = client.chat.completions.create(
         model="gpt-4o",
         temperature=0.35,
-        max_tokens=4096,
+        max_tokens=8192,
         messages=[
             {"role": "system", "content": prompt_sistema},
-            {"role": "user", "content": dossier}
+            {"role": "user", "content": llista_text}
         ]
     )
     return limpiar_y_formatear_html(respuesta.choices[0].message.content)
@@ -604,7 +665,7 @@ Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <
     respuesta = client.chat.completions.create(
         model="gpt-4o",
         temperature=0.3,
-        max_tokens=4096,
+        max_tokens=8192,
         messages=[
             {"role": "system", "content": prompt_sistema},
             {"role": "user", "content": html_cat}
@@ -650,9 +711,13 @@ if __name__ == "__main__":
     if not eventos and not dossier_externo:
         print("No s'han trobat esdeveniments per a aquest filtre.")
     else:
-        html_cat = redactar_noticia_cat(client, eventos, instruccion, fechas, dossier_externo)
-        if html_cat:
-            enviar_borrador_wordpress(f"[ESBORRANY CAT] {titulo_cat}", html_cat)
-            html_es = adaptar_noticia_es(client, html_cat)
-            if html_es:
-                enviar_borrador_wordpress(f"[BORRADOR ES] {titulo_es}", html_es)
+        actes_nets = consolidar_actes(client, eventos, dossier_externo, instruccion, fechas)
+        if not actes_nets:
+            print("No han quedat actes confirmats després del filtre de dates i disciplina.")
+        else:
+            html_cat = redactar_noticia_cat(client, actes_nets, instruccion, fechas)
+            if html_cat:
+                enviar_borrador_wordpress(f"[ESBORRANY CAT] {titulo_cat}", html_cat)
+                html_es = adaptar_noticia_es(client, html_cat)
+                if html_es:
+                    enviar_borrador_wordpress(f"[BORRADOR ES] {titulo_es}", html_es)
