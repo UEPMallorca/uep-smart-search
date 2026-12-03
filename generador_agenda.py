@@ -1,15 +1,150 @@
 import os
 import re
+import json
+import time
+import argparse
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime, timedelta
 from google import genai
 from google.genai import types
 
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-
 MODELS_CERCA = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash-lite"]
+
+PALABRAS_EXCLUIDAS = [
+    "eivissa", "ibiza", "formentera", "menorca",
+    "maó", "mahón", "mahon", "ciutadella", "alaior", "es mercadal",
+    "ferreries", "sant lluís", "sant lluis", "es castell", "es migjorn",
+    "sant antoni de portmany", "santa eulària", "santa eularia",
+    "sant josep de sa talaia", "sant joan de labritja"
+]
+
+TITULOS_IGNORAR = [
+    "agenda cultural", "concerts de la setmana", "teatre de la setmana",
+    "exposicions de la setmana", "agenda literària", "agenda literaria",
+    "presentacions de llibres", "esborrany", "borrador"
+]
+
+PALABRAS_LITERATURA = [
+    "llibre", "llibres", "libro", "libros", "novel·la", "novela",
+    "poesia", "poesía", "poemari", "poemario", "assaig", "ensayo",
+    "editorial", "edicions", "llibreria", "librería", "escriptor",
+    "escriptora", "escritor", "escritora", "literatura", "literari",
+    "literària", "literaria", "relats", "relatos", "còmic", "cómic",
+    "novel·la gràfica", "novela gráfica", "club de lectura",
+    "recital poètic", "recital poético", "rata corner", "quart creixent",
+    "drac màgic", "mallorca literària", "lleonard muntaner",
+    "documenta balear", "el gall editor", "adia edicions", "nova editorial moll"
+]
+
+MESOS_CAT = {
+    1: "gener", 2: "febrer", 3: "març", 4: "abril", 5: "maig", 6: "juny",
+    7: "juliol", 8: "agost", 9: "setembre", 10: "octubre", 11: "novembre", 12: "desembre"
+}
+
+MESOS_ES = {
+    1: "enero", 2: "febrero", 3: "marzo", 4: "abril", 5: "mayo", 6: "junio",
+    7: "julio", 8: "agosto", 9: "septiembre", 10: "octubre", 11: "noviembre", 12: "diciembre"
+}
+
+SALAS_MUSICA_PALMA = [
+    "Es Gremi", "Auditorium de Palma (auditoriumpalma.com/ca/)", "Trui Teatre",
+    "Teatre Principal de Palma", "Teatre Xesc Forteza",
+    "Jazz Voyeur Club", "La Movida Cafe Concierto", "CaixaForum Palma",
+    "Conservatori Superior de Música"
+]
+
+SALAS_MUSICA_PART_FORANA = [
+    "Factoria de So (Santa Maria)", "Auditori d'Alcúdia", "Teatre de Manacor (teatredemanacor.cat)",
+    "Teatre Principal d'Inca", "Teatre de Lloseta", "Auditori de Porreres",
+    "Auditori Sa Màniga (Cala Millor)", "Teatre d'Artà", "Teatre de Petra",
+    "Espai 36 (Sant Llorenç)"
+]
+
+SALAS_TEATRO_PALMA = [
+    "Teatre Principal de Palma (teatreprincipal.com)",
+    "Teatre del Mar (teatredelmar.com)",
+    "Auditorium de Palma (auditoriumpalma.com/ca/)",
+    "Teatre Xesc Forteza (palmacultura.cat)",
+    "Teatre Mar i Terra (palmacultura.cat)",
+    "Teatre Municipal Catalina Valls",
+    "Teatre Sans (teatresans.com)",
+    "Trui Teatre (truiteatre.es)",
+    "Sala Assaig"
+]
+
+SALAS_TEATRO_PART_FORANA = [
+    "Teatre de Manacor (teatredemanacor.cat)",
+    "Teatre Principal d'Inca (teatreprincipalinca.com)",
+    "Teatre de Lloseta",
+    "Teatre d'Artà (teatredarta.cat)",
+    "Auditori d'Alcúdia (auditorialcudia.net)",
+    "Auditori de Porreres",
+    "Auditori Sa Màniga (Cala Millor)",
+    "Teatre de Petra",
+    "Teatre de Capdepera",
+    "Auditori de Peguera",
+    "Teatre Sa Teulera (Andratx)"
+]
+
+MUSEUS_EXPOSICIONS_PALMA = [
+    "Es Baluard Museu", "Casal Solleric", "Fundació Miró Mallorca",
+    "CaixaForum Palma", "Museu Fundación Juan March", "La Misericòrdia",
+    "Centre de Cultura Sa Nostra", "Museu de Mallorca"
+]
+
+GALERIES_ART_PALMA = [
+    "Art Palma Contemporani (artpalmacontemporani.com)",
+    "Galeria Pelaires", "Galeria Kewenig", "Galeria Baró",
+    "6a Taller i Galeria", "Pep Llabrés", "ABA ART",
+    "Galería Reus", "Xavier Fiol", "Galería Fermay",
+    "Florit / Florit", "BALAZSI", "LA BIBI GALLERY", "a66Gallery"
+]
+
+SALAS_EXPOSICIONS_PART_FORANA = [
+    "CCA Andratx (ccandratx.eu)", "Museu Sa Bassa Blanca (Alcúdia)",
+    "Fundació Toni Catany (Llucmajor)", "Casal de Cultura Can Gelabert (Binissalem)",
+    "Galeria Maior (Pollença)", "Museu d'Art Contemporani de sa Pobla (Can Planes)",
+    "Claustre de Sant Domingo (Pollença)", "Museu d'Història de Manacor",
+    "Fundació Coll Bardolet (Valldemossa)"
+]
+
+LLIBRERIES_I_CENTRES_PALMA = [
+    "Rata Corner (ratacorner.com)", "Llibreria Quart Creixent (quartcreixent.es)",
+    "Llibreria Drac Màgic (llibreriadracmagic.com)", "Llibreria Embat",
+    "Ínsula Literària", "Literanta", "La Biblioteca de Babel", "Finis Africae",
+    "Ámbito Cultural El Corte Inglés Palma", "Can Alcover (OCB)",
+    "Biblioteca Pública de Palma Can Sales", "Biblioteques de Palma (Bibliopalma)"
+]
+
+ESPAIS_LITERATURA_PART_FORANA = [
+    "Fundació Mallorca Literària (mallorcaliteraria.cat)",
+    "Casa Museu Llorenç Villalonga (Binissalem)", "Museu de la Paraula (Sant Joan)",
+    "Casa Blai Bonet (Santanyí)", "Institució Pública Antoni M. Alcover (Manacor)",
+    "Llibreria Món de Llibres (Manacor)", "Casal de Cultura Can Gelabert (Binissalem)",
+    "Biblioteques municipals d'Inca, Manacor, Pollença, Sóller, Felanitx i Alcúdia"
+]
+
+EDITORIALS_MALLORCA = [
+    "Lleonard Muntaner Editor", "Documenta Balear", "Nova Editorial Moll",
+    "AdiA Edicions", "El Gall Editor", "Ensiola Editorial", "Editorial Sloper",
+    "Gremi de Llibreters de Mallorca"
+]
+
+ESPAIS_AGENDA_PALMA = [
+    "Teatre Principal de Palma", "Auditorium de Palma (auditoriumpalma.com/ca/)",
+    "Teatre del Mar", "Es Gremi", "Teatre Xesc Forteza", "Teatre Mar i Terra",
+    "Es Baluard", "Casal Solleric", "CaixaForum Palma", "Fundació Miró Mallorca",
+    "Art Palma Contemporani", "PalmaCultura", "CineCiutat", "La Misericòrdia"
+]
+
+ESPAIS_AGENDA_PART_FORANA = [
+    "Teatre de Manacor (teatredemanacor.cat)", "Teatre Principal d'Inca",
+    "Auditori d'Alcúdia", "Teatre de Lloseta", "Teatre d'Artà",
+    "Auditori de Porreres", "Auditori Sa Màniga (Cala Millor)",
+    "Factoria de So (Santa Maria)", "CCA Andratx (ccandratx.eu)", "Auditori de Peguera"
+]
 
 
 def generar_amb_fallback(client, models, contents, config):
@@ -30,11 +165,92 @@ def generar_amb_fallback(client, models, contents, config):
     raise ultim_error
 
 
-def obtenir_data_divendres():
-    avui = datetime.now()
-    dies_fins_divendres = (4 - avui.weekday()) % 7
-    divendres = avui + timedelta(days=dies_fins_divendres)
-    return divendres.strftime("%d/%m/%Y")
+def dividir_en_blocs(llista, mida=3):
+    return [llista[i:i + mida] for i in range(0, len(llista), mida)]
+
+
+def es_de_mallorca(evento):
+    texto = f"{evento.get('titol', '')} {evento.get('resum', '')} {evento.get('enllac', '')}".lower()
+    return not any(re.search(rf"\b{re.escape(p)}\b", texto) for p in PALABRAS_EXCLUIDAS)
+
+
+def es_de_literatura(evento):
+    texto = f"{evento.get('titol', '')} {evento.get('resum', '')}".lower()
+    return any(p in texto for p in PALABRAS_LITERATURA)
+
+
+def es_agenda_previa(evento):
+    titulo = evento.get("titol", "").lower()
+    return any(t in titulo for t in TITULOS_IGNORAR)
+
+
+def coincide_fecha(evento, fechas_objetivo):
+    texto = f"{evento.get('titol', '')} {evento.get('resum', '')}".lower()
+    for f in fechas_objetivo:
+        mes_cat = MESOS_CAT[f.month]
+        mes_es = MESOS_ES[f.month]
+        prep = "d'" if f.month in (4, 8, 10) else "de "
+        patrones = [
+            f.strftime("%d/%m/%Y"),
+            f.strftime("%d/%m"),
+            f.strftime("%Y-%m-%d"),
+            f"{f.day} {prep}{mes_cat}",
+            f"{f.day:02d} {prep}{mes_cat}",
+            f"{f.day} de {mes_cat}",
+            f"{f.day} {mes_cat}",
+            f"{f.day} {mes_cat[:3]}",
+            f"{f.day} de {mes_es}",
+            f"{f.day:02d} de {mes_es}"
+        ]
+        if any(re.search(rf"(?<!\d){re.escape(p)}(?!\d)", texto) for p in patrones):
+            return True
+    return False
+
+
+def extraer_ficha_web(url, max_chars=3000):
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        }
+        r = requests.get(url, headers=headers, timeout=15)
+        if r.status_code != 200:
+            print(f"Avís HTTP {r.status_code} en {url}")
+            return ""
+        soup = BeautifulSoup(r.text, "html.parser")
+        for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
+            tag.decompose()
+        contenedor = soup.find("main") or soup.find("article") or soup.body or soup
+        texto = contenedor.get_text(separator="\n", strip=True)
+        lineas = [l.strip() for l in texto.splitlines() if len(l.strip()) > 2]
+        return "\n".join(lineas)[:max_chars]
+    except Exception as e:
+        print(f"Error llegint {url}: {e}")
+        return ""
+
+
+def extreure_cartelleres_directes(tipo):
+    if tipo == "literatura_semana":
+        fonts = [
+            ("FUNDACIÓ MALLORCA LITERÀRIA (web oficial: https://www.mallorcaliteraria.cat/ca/agenda)", "https://www.mallorcaliteraria.cat/ca/agenda"),
+        ]
+    else:
+        fonts = [
+            ("AUDITORIUM DE PALMA (web oficial: https://auditoriumpalma.com/ca/)", "https://auditoriumpalma.com/ca/"),
+            ("YOUTHING (només dades objectives, PROHIBIT citar o enllaçar youthing.es)", "https://youthing.es/"),
+        ]
+        if tipo in ("sabado", "domingo"):
+            fonts.append(("FUNDACIÓ MALLORCA LITERÀRIA (web oficial: https://www.mallorcaliteraria.cat/ca/agenda)", "https://www.mallorcaliteraria.cat/ca/agenda"))
+
+    blocs = []
+    for nom, url in fonts:
+        print(f"Llegint cartellera directa: {url}")
+        text = extraer_ficha_web(url, max_chars=9000)
+        if text:
+            print(f"  -> OK ({len(text)} caràcters). Mostra: {text[:150].replace(chr(10), ' ')}")
+            blocs.append(f"=== CARTELLERA DIRECTA: {nom} ===\n{text}")
+        else:
+            print(f"  -> BUIT: no s'ha pogut llegir text directe de {url}")
+    return "\n\n".join(blocs)
 
 
 def limpiar_y_formatear_html(html):
@@ -49,28 +265,245 @@ def limpiar_y_formatear_html(html):
     return str(soup)
 
 
-def cercar_dossier_estrenes(data_divendres):
+def configurar_formato(tipo):
+    hoy = datetime.now()
+    if tipo == "sabado":
+        dias = (5 - hoy.weekday()) % 7
+        f = hoy + timedelta(days=dias)
+        return (
+            f"Agenda cultural del dissabte {f.strftime('%d/%m/%Y')} a Mallorca",
+            f"Agenda cultural del sábado {f.strftime('%d/%m/%Y')} en Mallorca",
+            f"Redacta una agenda cultural molt extensa, rica i detallada per al dissabte {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell dissabte).",
+            [f]
+        )
+    elif tipo == "domingo":
+        dias = (6 - hoy.weekday()) % 7
+        f = hoy + timedelta(days=dias)
+        return (
+            f"Agenda cultural del diumenge {f.strftime('%d/%m/%Y')} a Mallorca",
+            f"Agenda cultural del domingo {f.strftime('%d/%m/%Y')} en Mallorca",
+            f"Redacta una agenda cultural molt extensa, rica i detallada per al diumenge {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell diumenge).",
+            [f]
+        )
+    elif tipo == "conciertos_semana":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Concerts de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Conciertos de la semana en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Selecciona ÚNICAMENT concerts i música en directe entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta teatre i altres disciplines.",
+            fechas
+        )
+    elif tipo == "teatro_semana":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Teatre de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Teatro de la semana en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Selecciona ÚNICAMENT teatre, dansa, monòlegs i arts escèniques entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta concerts.",
+            fechas
+        )
+    elif tipo == "exposiciones_semana":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Exposicions de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Exposiciones de la semana en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Selecciona ÚNICAMENT exposicions d'art, fotografia, escultura i inauguracions vigents o que obrin portes a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta concerts, teatre i qualsevol espai de Menorca o Eivissa.",
+            fechas
+        )
+    elif tipo == "literatura_semana":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Presentacions de llibres i agenda literària a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Presentaciones de libros y agenda literaria en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Selecciona EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades literàries a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}, i afegeix al final un bloc <h2> amb els darrers llibres recomanats o ressenyats a UEP! Mallorca (els elements marcats com a RECOMANACIÓ LITERÀRIA). DESCARTA RADICALMENT qualsevol obra de teatre, concert o acte anterior a avui ({fechas[0].strftime('%d/%m/%Y')}).",
+            fechas
+        )
+    raise ValueError("Tipus no vàlid")
+
+
+def obtenir_id_categoria_wp(slug):
+    try:
+        url = "https://uepmallorca.app/wp-json/wp/v2/categories"
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        r = requests.get(url, headers=headers, params={"slug": slug}, timeout=15)
+        if r.status_code == 200 and r.json():
+            return r.json()[0]["id"]
+    except Exception as e:
+        print(f"Avís obtenint ID de categoria '{slug}': {e}")
+    return None
+
+
+def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
+    """Consulta directament les categories corresponents de uepmallorca.app via API de WordPress."""
+    mapa_categories = {
+        "exposiciones_semana": [("exposicions", 90, False)],
+        "teatro_semana": [("teatre", 45, True)],
+        "conciertos_semana": [("musica", 45, True)],
+        "literatura_semana": [("literatura", 30, False)],
+        "sabado": [("teatre", 45, True), ("musica", 45, True), ("literatura", 30, True), ("exposicions", 90, False)],
+        "domingo": [("teatre", 45, True), ("musica", 45, True), ("literatura", 30, True), ("exposicions", 90, False)],
+    }
+
+    enriquecidos_wp = []
+    urls_vistes = set()
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+    for slug, dies_enrere, exigir_data in mapa_categories.get(tipo, []):
+        time.sleep(1)
+        cat_id = obtenir_id_categoria_wp(slug)
+        if not cat_id:
+            print(f"Avís: no s'ha trobat la categoria WP '{slug}'.")
+            continue
+
+        data_limit = (datetime.now() - timedelta(days=dies_enrere)).strftime("%Y-%m-%dT00:00:00")
+        params = {
+            "categories": cat_id,
+            "per_page": 35,
+            "status": "publish",
+            "orderby": "date",
+            "order": "desc",
+            "after": data_limit
+        }
+        try:
+            r = requests.get("https://uepmallorca.app/wp-json/wp/v2/posts", headers=headers, params=params, timeout=20)
+            if r.status_code != 200:
+                print(f"Avís llegint categoria '{slug}' (status {r.status_code}).")
+                continue
+
+            posts = r.json()
+            print(f"Categoria WP '{slug}' (ID {cat_id}): {len(posts)} posts trobats en els darrers {dies_enrere} dies.")
+
+            for post in posts:
+                enllac = post.get("link", "")
+                if enllac and enllac.rstrip("/") in urls_vistes:
+                    continue
+
+                titol = BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
+                contingut_html = post.get("content", {}).get("rendered", "")
+                texto_completo = BeautifulSoup(contingut_html, "html.parser").get_text(separator="\n", strip=True)
+                candidato = {"titol": titol, "resum": texto_completo, "enllac": enllac}
+
+                if es_agenda_previa(candidato) or not es_de_mallorca(candidato):
+                    continue
+
+                coincideix = coincide_fecha(candidato, fechas_objetivo)
+                if exigir_data and not coincideix:
+                    continue
+
+                if enllac:
+                    urls_vistes.add(enllac.rstrip("/"))
+
+                if tipo == "literatura_semana" and not coincideix:
+                    origen = "RECOMANACIÓ LITERÀRIA (uepmallorca.app/category/literatura)"
+                else:
+                    origen = f"NOTÍCIA UEP! [{slug}] (uepmallorca.app)"
+
+                print(f"  -> Afegit [{origen}]: {titol}")
+                enriquecidos_wp.append({
+                    "origen": origen,
+                    "titol": titol,
+                    "resum": texto_completo[:400],
+                    "enllac": enllac,
+                    "fitxa_completa": texto_completo[:3000]
+                })
+        except Exception as e:
+            print(f"Avís llegint categoria '{slug}' de WP: {e}")
+
+    return enriquecidos_wp
+
+
+def cargar_eventos_enriquecidos(fechas_objetivo, tipo):
+    enriquecidos = cargar_noticias_recientes_wp(fechas_objetivo, tipo)
+    urls_vistes = {ev["enllac"].rstrip("/") for ev in enriquecidos if ev.get("enllac")}
+
+    try:
+        with open("hemeroteca_vectors.json", "r", encoding="utf-8") as f:
+            datos = json.load(f)
+    except FileNotFoundError:
+        datos = []
+
+    if tipo == "literatura_semana":
+        entradas = []
+        noticias = [
+            a for a in datos
+            if a.get("tipus") != "entrada"
+            and not es_agenda_previa(a)
+            and es_de_mallorca(a)
+            and es_de_literatura(a)
+            and coincide_fecha(a, fechas_objetivo)
+        ]
+    else:
+        entradas = [
+            a for a in datos
+            if a.get("tipus") == "entrada" and es_de_mallorca(a) and coincide_fecha(a, fechas_objetivo)
+        ]
+        noticias = [
+            a for a in datos
+            if a.get("tipus") != "entrada"
+            and not es_agenda_previa(a)
+            and es_de_mallorca(a)
+            and coincide_fecha(a, fechas_objetivo)
+        ]
+
+    seleccion = entradas[:35] + noticias[:25]
+
+    for ev in seleccion:
+        enllac = ev.get("enllac", "")
+        if enllac and enllac.rstrip("/") in urls_vistes:
+            continue
+        if enllac:
+            urls_vistes.add(enllac.rstrip("/"))
+        origen = "TAQUILLA (entradas.uepmallorca.app)" if ev.get("tipus") == "entrada" else "NOTÍCIA (uepmallorca.app)"
+        print(f"Llegint [{origen}]: {ev.get('titol')} -> {enllac}")
+        texto_web = extraer_ficha_web(enllac)
+        enriquecidos.append({
+            "origen": origen,
+            "titol": ev.get("titol", ""),
+            "resum": ev.get("resum", ""),
+            "enllac": enllac,
+            "fitxa_completa": texto_web
+        })
+
+    print(f"Total elements UEP! carregats (categories WP + taquilla): {len(enriquecidos)}")
+    return enriquecidos
+
+
+def _fer_cerca_bloc(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False):
+    salas_str = ", ".join(llista_sales)
     avui_str = datetime.now().strftime("%d/%m/%Y")
-    any_actual = datetime.now().year
-    prompt_cerca = f"""
-AVUI ÉS {avui_str}.
-Cerca a Google les 5 o 6 pel·lícules principals que s'estrenen aquest divendres {data_divendres} (any {any_actual}) a les sales de cinema de Mallorca:
-CineCiutat (Palma), Aficine (Augusta, Ocimax Palma, Rívoli), Artesiete FAN (Palma), Cinesa Mallorca Fashion Outlet / Festival Park (Marratxí) i Ocine Premium Porto Pi (Palma).
+    any_actual = fechas_objetivo[0].year
+    dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
 
-REGLA CRÍTICA DE DATES:
-- Verifica que siguin estrenes confirmades per al {data_divendres} i descarta pel·lícules d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
-
-Elabora un dossier informatiu detallat en text pla per a un periodista de cultura. Per a CADA pel·lícula, cerca i inclou obligatòriament:
-- Títol exacte (i títol original si és estrangera).
-- Direcció i guió.
-- Repartiment principal (3-5 noms).
-- País, gènere i context (si ve d'algun festival, si adapta una novel·la, etc.).
-- Sinopsi completa (3-4 frases explicant bé l'argument i el conflicte).
-- Sales concretes de Mallorca on es projecta i si té passis en VOSE.
-
-PROHIBIT incloure referències ni atribucions a altres mitjans de comunicació o portals externs. No escriguis cap article encara, només el dossier ric en dades sobre les pel·lícules.
+    restriccio_extra = ""
+    if nomes_literatura:
+        restriccio_extra = """
+FILTRE LITERARI ESTRICTE:
+- Cerca EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades sobre llibres.
+- PROHIBIT incloure obres de teatre, concerts, exposicions d'art o altres actes culturals.
 """
 
+    prompt_cerca = f"""
+AVUI ÉS {avui_str}.
+Cerca a Google la programació FUTURA I CONFIRMADA de {disciplina} per a CADA UN d'aquests espais concrets de Mallorca ({zona}) {rang_dates}:
+{salas_str}
+{restriccio_extra}
+REGLA CRÍTICA DE DATES:
+- Només són vàlids els actes dins aquestes dates exactes: {dies_permesos}.
+- DESCARTA qualsevol acte anterior a {avui_str} o d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
+- Descarta qualsevol acte d'Eivissa, Menorca o Formentera.
+
+REGLA DE FONTS:
+- Revisa específicament la programació de CADA espai de la llista (no te'n saltis cap).
+- PROHIBIT citar o enllaçar altres mitjans o portals externs (mai youthing.es, bonart.cat, diariodemallorca, ultimahora, dbalears, arabalears, mallorcadiario, artsmallorca, etc.).
+
+Per a CADA espectacle/acte confirmat, dona una fitxa extensa amb:
+- Títol complet, autor/a, director/a, editorial o companyia/artista.
+- Data exacta amb any ({any_actual}) i hora.
+- Sala/espai, municipi i preu de l'entrada si consta.
+- Sinopsi, programa o descripció detallada de 3-4 frases.
+
+Si d'algun espai concret no hi ha programació confirmada en aquestes dates, no t'inventis res.
+"""
+    print(f"Cercant amb Gemini [{zona}] -> {salas_str}")
     response = generar_amb_fallback(
         client,
         MODELS_CERCA,
@@ -81,43 +514,132 @@ PROHIBIT incloure referències ni atribucions a altres mitjans de comunicació o
             max_output_tokens=8192,
         )
     )
+    time.sleep(2)
     return response.text or ""
 
 
-def redactar_estrenes_cat(data_divendres, dossier):
+def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, mida_bloc=3):
+    resultats = []
+    for bloc in dividir_en_blocs(llista_sales, mida=mida_bloc):
+        res = _fer_cerca_bloc(client, disciplina, rang_dates, fechas_objetivo, zona, bloc, nomes_literatura=nomes_literatura)
+        if res:
+            resultats.append(res)
+    return "\n\n".join(resultats)
+
+
+def cercar_agenda_externa(client, tipo, fechas_objetivo):
+    if len(fechas_objetivo) == 1:
+        rang_dates = f"el dia {fechas_objetivo[0].strftime('%d/%m/%Y')}"
+    else:
+        rang_dates = f"entre el {fechas_objetivo[0].strftime('%d/%m/%Y')} i el {fechas_objetivo[-1].strftime('%d/%m/%Y')}"
+
+    cartelleres_directes = extreure_cartelleres_directes(tipo)
+
+    if tipo == "literatura_semana":
+        disc_lit = "presentacions de llibres, signatures d'autors, recitals poètics i clubs de lectura"
+        d_palma = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Palma", LLIBRERIES_I_CENTRES_PALMA, nomes_literatura=True, mida_bloc=4)
+        d_forana = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Part Forana", ESPAIS_LITERATURA_PART_FORANA, nomes_literatura=True, mida_bloc=4)
+        d_edit = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Editorials", EDITORIALS_MALLORCA, nomes_literatura=True, mida_bloc=4)
+        return (
+            f"--- CARTELLERA DIRECTA MALLORCA LITERÀRIA ---\n{cartelleres_directes}\n\n"
+            f"--- LLIBRERIES I BIBLIOTEQUES DE PALMA ---\n{d_palma}\n\n"
+            f"--- PART FORANA ---\n{d_forana}\n\n"
+            f"--- EDITORIALS MALLORQUINES ---\n{d_edit}"
+        )
+
+    if tipo == "exposiciones_semana":
+        disc_expo = "exposicions d'art contemporani, fotografia, escultura i inauguracions (tant noves inauguracions com mostres vigents)"
+        d_museus = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Museus de Palma", MUSEUS_EXPOSICIONS_PALMA, mida_bloc=4)
+        d_galeries = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Galeries Art Palma", GALERIES_ART_PALMA, mida_bloc=5)
+        d_forana = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Part Forana", SALAS_EXPOSICIONS_PART_FORANA, mida_bloc=4)
+        return (
+            f"--- CARTELLERES DIRECTES (AUDITORIUM I YOUTHING) ---\n{cartelleres_directes}\n\n"
+            f"--- MUSEUS DE PALMA ---\n{d_museus}\n\n"
+            f"--- GALERIES ART PALMA CONTEMPORANI ---\n{d_galeries}\n\n"
+            f"--- PART FORANA ---\n{d_forana}"
+        )
+
+    if tipo == "conciertos_semana":
+        disciplina = "concerts, festivals, jazz, clàssica i música en directe"
+        sales_palma = SALAS_MUSICA_PALMA
+        sales_forana = SALAS_MUSICA_PART_FORANA
+    elif tipo == "teatro_semana":
+        disciplina = "teatre, dansa, circ, monòlegs i arts escèniques"
+        sales_palma = SALAS_TEATRO_PALMA
+        sales_forana = SALAS_TEATRO_PART_FORANA
+    else:
+        disciplina = "cultura (concerts, teatre, dansa, exposicions, literatura, cinema i activitats familiars)"
+        sales_palma = ESPAIS_AGENDA_PALMA
+        sales_forana = ESPAIS_AGENDA_PART_FORANA
+
+    dossier_palma = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Palma", sales_palma, mida_bloc=3)
+    dossier_forana = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Part Forana", sales_forana, mida_bloc=3)
+
+    return (
+        f"--- CARTELLERES DIRECTES ---\n{cartelleres_directes}\n\n"
+        f"--- PALMA ---\n{dossier_palma}\n\n"
+        f"--- PART FORANA ---\n{dossier_forana}"
+    )
+
+
+def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, tipo, dossier_externo=""):
+    fecha_hoy = datetime.now().strftime("%d/%m/%Y")
+    dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
+
+    dossier = ""
+    for i, e in enumerate(eventos, 1):
+        dossier += (
+            f"=== ELEMENT UEP! {i} [{e['origen']}] ===\n"
+            f"Títol: {e['titol']}\n"
+            f"Resum breu: {e['resum']}\n"
+            f"Enllaç: {e['enllac']}\n"
+            f"TEXT COMPLET DE LA PÀGINA:\n{e['fitxa_completa']}\n\n"
+        )
+
+    if dossier_externo:
+        dossier += (
+            "=== PROGRAMACIÓ EXTERNA I CARTELLERES DIRECTES DE MALLORCA ===\n"
+            f"{dossier_externo}\n\n"
+        )
+
+    extra_literatura = ""
+    if tipo == "literatura_semana":
+        extra_literatura = """
+- BLOC DE LLIBRES RECOMANATS: A més de les presentacions i actes literaris de la setmana, dedica el darrer bloc <h2> (per exemple, "Darreres recomanacions literàries") a destacar els llibres recomanats, novetats o entrevistes recents marcats com a [RECOMANACIÓ LITERÀRIA] al dossier d'UEP! Mallorca, integrant-hi els seus enllaços naturals. No incloguis actes passats dins aquest bloc, només recomanacions de lectura o novetats editorials recents.
+"""
+
     prompt_sistema = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
-Redacta una crònica periodística en català d'estrenes de cinema a Mallorca per al divendres {data_divendres} a partir, exclusivament, del dossier proporcionat. Aprofita al màxim el material del dossier. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+Avui és {fecha_hoy}.
+DATES VÀLIDES: {dies_permesos}.
+OBJECTIU: {instruccion_filtro}
 
-TRACTAMENT DE LA INFORMACIÓ:
-- Mirada periodística: Identifica el fet noticiable principal (l'estrena més potent o el fil conductor de la cartellera) abans de redactar. Aquest fet ha de marcar l'enfocament del lead i l'ordre de la informació. Mantén un to clar, neutral, rigorós i imparcial. No emetis judicis de valor personals ni utilitzis la primera persona.
-- Base estricta: Extreu la màxima informació rellevant del dossier per crear un article profund i complet. NO inventis fets, NO facis suposicions i NO afegeixis dades que no figurin al dossier.
-- Protagonisme absolut per a les pel·lícules (80% cinema, 20% sales): Dedica el gruix de cada paràgraf a explicar bé de què va la pel·lícula, quin enfocament té, qui la dirigeix, qui la protagonitza i quin interès cultural aporta. NO facis llistats mecànics ni paràgrafs buits parlant només de cines.
-- Prohibit repetir fórmules ni dates: La data d'estrena ({data_divendres}) només s'escriu UNA vegada, al primer paràgraf (lead). NO repeteixis mai "també s'estrena divendres", "arriba a Espanya i Mallorca", etc. Per indicar les sales, fes servir una sola frase curta i natural al final del comentari de cada film (ex: "Es pot veure a <strong>CineCiutat</strong> i <strong>Augusta</strong> en VOSE."). PROHIBIT repetir estructures pesades com "en versió doblada i addicionalment ofereix sessions en idioma original subtitulat".
-- Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres diaris, revistes o portals externs.
-- Estructura: Aplica la piràmide invertida. El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, amb els títols destacats.
+Redacta una notícia periodística d'agenda MOLT EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+
+TRACTAMENT DE LA INFORMACIÓ I EXTENSIÓ OBLIGATÒRIA:
+- PRIORITAT UEP! MALLORCA: Inclou TOTS i CADA UN dels elements marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA UEP!] que encaixin amb les dates vàlides ({dies_permesos}) o que siguin exposicions confirmades com a vigents avui ({fecha_hoy}). NO n'ometis ni un sol.
+- Afegeix també TOTS els actes confirmats de les [CARTELLERES DIRECTES] i la [PROGRAMACIÓ EXTERNA] que caiguin dins d'aquestes dates ({dies_permesos}). Si un acte apareix a UEP! i també fora, fusiona'l mantenint SEMPRE l'enllaç d'UEP! Mallorca.
+{extra_literatura}- EXTENSIÓ PER ESPECTACLE (REGLA D'OR): Desenvolupa cada proposta principal en profunditat (4 o 5 frases ben construïdes per acte, formant un o dos paràgrafs propis per a cada espectacle rellevant). Explica de què tracta l'obra, concert, exposició o llibre, qui l'interpreta o dirigeix, el context de la proposta, i integra-hi de manera fluida el dia exacte, l'hora, la sala, el municipi i el preu si consta. PROHIBIT resumir, condensar o agrupar diversos espectacles en llistes curtes o frases telegràfiques.
+- Control de dates i disciplina: Descarta qualsevol acte anterior a {fecha_hoy} (llevat d'exposicions vigents o recomanacions literàries recents en literatura_semana), qualsevol acte fora de la disciplina demanada i qualsevol acte d'Eivissa, Menorca o Formentera.
+- Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives sense citar mai la font. Si un acte no té notícia a UEP!, remet únicament al nom de la sala/llibreria/museu (o a la seva web oficial si consta al dossier).
+- Mirada periodística i estructura: El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals. To clar, neutral i rigorós, sense primera persona.
 
 ESTIL DE REDACCIÓ:
-- Frases curtes, dinàmiques i fluides.
-- Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre cultural", "oferta variada", "promet emocionar", "experiència única" o "no es pot perdre".
-- Noms propis, institucions, sales de Mallorca i títols d'obres: mai traduïts ni adaptats; respecta l'original.
+- Frases clares, dinàmiques i ben enllaçades.
+- Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre de la cultura", "oferta variada", "promet emocionar" o "experiència única".
+- Noms propis, institucions i títols d'obres: mai traduïts ni adaptats; respecta l'original.
+- Integra els enllaços d'UEP! de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
 
 SEO I FORMATS (REGLES ESTRICTES):
-- Jerarquia de Subtítols (H2): Agrupa les pel·lícules en 3 blocs temàtics amb subtítols <h2> descriptius que responguin a la intenció de cerca del lector (ex: cinema estatal, cinema d'autor i VOSE, cinema comercial). No utilitzis H3 ni H4.
-- SEO Local i Retenció visual: Aplica negretes (exclusivament amb <strong>...</strong>, mai asteriscos ** ni cites numèriques [1]) únicament a les entitats més importants: directors, intèrprets clau, sales o municipis de Mallorca i la data d'estrena.
-- Densitat de Paraules Clau: Assegura't que el concepte clau "estrenes de cinema a Mallorca" (o variacions naturals) aparegui al primer paràgraf i unes 2 vegades més al llarg del text.
+- Jerarquia de Subtítols (H2): Divideix el text en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
+- SEO Local i Retenció visual: Aplica negretes (exclusivament amb <strong>...</strong>, mai asteriscos ** ni cites numèriques [1]) únicament a les entitats més importants: noms clau, municipis o espais culturals de Mallorca, i dates rellevants.
+- Densitat de Paraules Clau: Assegura't que el concepte clau aparegui al primer paràgraf i unes 2 vegades més al llarg del text.
 - NO afegeixis cap caixa ni secció de "Dades pràctiques" al final.
 
 BLOC DE REDACCIÓ AL FINAL (separat per <hr>):
-- Propostes de Titular: Genera 3 opcions de titular (màxim 60 caràcters) que fugin absolutament del to institucional o d'agenda plana però il·lustrin el contingut:
-  1) Purament periodístic.
-  2) Optimitzat per a Google Discover (suggerent, que convidi al clic sense ser clickbait).
-  3) Enfocat en la paraula clau (SEO).
+- Propostes de Titular: 3 opcions (màx. 60 caràcters) fugint del to institucional o d'agenda plana: 1) Periodístic, 2) Google Discover, 3) SEO.
 - Meta descripció: Màxim 140 caràcters incloent la paraula clau principal.
-- Xarxes Socials: Redacta un post adaptat per a Instagram, Facebook, Threads i Bluesky.
-  - Threads i Bluesky: Màxim 280 caràcters, directes i informatius.
-  - Instagram i Facebook: To natural i fluid.
-  - Regla general RRSS: No utilitzis la fórmula "llegeix més" ni un to excessivament promocional. Inclou 3 o 4 etiquetes (hashtags) rellevants i locals.
+- Xarxes Socials: Posts per a Instagram, Facebook, Threads i Bluesky (Threads/Bluesky màx. 280 caràcters; Instagram/Facebook to natural; sense "llegeix més"; 3-4 hashtags locals).
 
 Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <body>).
 """
@@ -135,18 +657,18 @@ Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <
     return limpiar_y_formatear_html(respuesta.text or "")
 
 
-def adaptar_estrenes_es(html_cat):
+def adaptar_noticia_es(client, html_cat):
     prompt_sistema = """
 Actua com una periodista experimentada d'UEP! Mallorca.
-Genera una versió íntegra en castellà de la crònica d'estrenes següent (incloent les 3 opcions de titular de màxim 60 caràcters, la meta descripció de màxim 140 caràcters i els posts per a xarxes socials després de l'<hr>).
+Genera una versió íntegra i igualment extensa en castellà de la notícia següent (incloent les 3 opcions de titular de màxim 60 caràcters, la meta descripció de màxim 140 caràcters i els posts per a xarxes socials després de l'<hr>).
 
 REGLES ESTRICTES:
-1. No ha de ser una traducció literal, sinó una adaptació periodística amb el mateix rigor, sense resumir ni ometre cap pel·lícula, sinopsi, sala ni detall.
-2. Contextualitza lleugerament els conceptes culturals o locals si cal perquè un lector castellanoparlant els comprengui, però EVITA explicacions innecessàries com "Consell de Mallorca (gobierno insular)" o "Xeremiers (gaiteros)".
-3. Mantén la mateixa estructura de <h2> i <p> (sense H3, H4 ni secció de "Datos prácticos").
-4. To àgil, natural i cinematogràfic, sense repeticions de dates, sense tòpics ni llenguatge administratiu.
-5. Respecta els noms propis, sales de Mallorca i títols originals sense traduir-los. PROHIBIT citar o mencionar altres mitjans de comunicació o portals externs.
-6. A les xarxes socials, no utilitzis "lee más" ni un to excessivament promocional, i inclou 3 o 4 hashtags rellevants i locals.
+1. No ha de ser una traducció literal, sinó una adaptació periodística amb el mateix rigor i la mateixa extensió, sense resumir, retallar ni ometre absolutament cap esdeveniment, detall, horari, preu ni enllaç (<a href="..." target="_blank" rel="noopener noreferrer">).
+2. Contextualitza lleugerament els conceptes culturals, festivitats o institucions molt locals perquè un lector castellanoparlant no familiaritzat els comprengui, mantenint l'essència original, però EVITA explicacions innecessàries com "Consell de Mallorca (gobierno insular)" o "Xeremiers (gaiteros)".
+3. Respecta els noms propis, espais culturals, festivals i títols originals d'obres sense traduir-los.
+4. Mantén la mateixa estructura de <h2> i <p> (sense H3, H4 ni secció de "Datos prácticos").
+5. PROHIBIT citar o mencionar altres mitjans de comunicació o portals externs (mai "Más información en youthing.es", "bonart.cat" ni similars).
+6. Sense tòpics ni llenguatge administratiu. A les xarxes socials, no utilitzis "lee más" ni un to excessivament promocional, i inclou 3 o 4 hashtags rellevants i locals.
 7. Utilitza EXCLUSIVAMENT HTML net (<strong> per a negretes, mai asteriscos **).
 
 Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <body>).
@@ -166,7 +688,7 @@ Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <
 
 
 def enviar_borrador_wordpress(titulo, contenido_html):
-    url = "https://uepmallorca.app/wp-json/wp/v2/posts"
+    url = "https://" + "uepmallorca.app/wp-json/wp/v2/posts"
     auth = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
     payload = {
         "title": titulo,
@@ -179,13 +701,32 @@ def enviar_borrador_wordpress(titulo, contenido_html):
 
 
 if __name__ == "__main__":
-    data_divendres = obtenir_data_divendres()
-    print(f"Cercant estrenes per al divendres {data_divendres}...")
-    dossier = cercar_dossier_estrenes(data_divendres)
-    if dossier:
-        html_cat = redactar_estrenes_cat(data_divendres, dossier)
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--tipus",
+        required=True,
+        choices=[
+            "sabado",
+            "domingo",
+            "conciertos_semana",
+            "teatro_semana",
+            "exposiciones_semana",
+            "literatura_semana"
+        ]
+    )
+    args = parser.parse_args()
+
+    titulo_cat, titulo_es, instruccion, fechas = configurar_formato(args.tipus)
+    eventos = cargar_eventos_enriquecidos(fechas, args.tipus)
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    dossier_externo = cercar_agenda_externa(client, args.tipus, fechas)
+
+    if not eventos and not dossier_externo:
+        print("No s'han trobat esdeveniments per a aquest filtre.")
+    else:
+        html_cat = redactar_noticia_cat(client, eventos, instruccion, fechas, args.tipus, dossier_externo)
         if html_cat:
-            enviar_borrador_wordpress(f"[ESBORRANY CAT] Estrenes de cinema a Mallorca ({data_divendres})", html_cat)
-            html_es = adaptar_estrenes_es(html_cat)
+            enviar_borrador_wordpress(f"[ESBORRANY CAT] {titulo_cat}", html_cat)
+            html_es = adaptar_noticia_es(client, html_cat)
             if html_es:
-                enviar_borrador_wordpress(f"[BORRADOR ES] Estrenos de cine en Mallorca ({data_divendres})", html_es)
+                enviar_borrador_wordpress(f"[BORRADOR ES] {titulo_es}", html_es)
