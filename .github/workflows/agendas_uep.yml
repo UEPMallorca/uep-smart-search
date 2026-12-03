@@ -14,6 +14,7 @@ on:
           - conciertos_semana
           - teatro_semana
           - exposiciones_semana
+          - literatura_semana
   schedule:
     # Dilluns a les 07:00 UTC (08:00 hora Palma) -> Concerts de la setmana
     - cron: '0 7 * * 1'
@@ -37,11 +38,11 @@ jobs:
           python-version: '3.11'
 
       - name: Instal·lar llibreries
-        run: pip install openai requests beautifulsoup4
+        run: pip install google-genai requests beautifulsoup4
 
       - name: Executar generador
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WP_USER: ${{ secrets.WP_USER }}
           WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
         run: |
