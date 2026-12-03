@@ -18,11 +18,11 @@ jobs:
           python-version: '3.11'
 
       - name: Instal·lar dependències
-        run: pip install requests beautifulsoup4 openai
+        run: pip install requests beautifulsoup4 google-genai
 
       - name: Executar agenda literària
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WP_USER: ${{ secrets.WP_USER }}
           WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
         run: python generador_agenda.py --tipus literatura_semana
