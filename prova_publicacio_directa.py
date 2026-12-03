@@ -4,9 +4,10 @@ import json
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime, timedelta
-from openai import OpenAI
+from google import genai
+from google.genai import types
 
-client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 # --- CONFIGURACIÓ DE PROVA ---
 CAT_CINEMA_ID = 176
@@ -66,9 +67,15 @@ def obtenir_o_crear_etiquetes(llista_noms):
 
 
 def cercar_dossier_estrenes(data_divendres):
+    avui_str = datetime.now().strftime("%d/%m/%Y")
+    any_actual = datetime.now().year
     prompt_cerca = f"""
-Cerca a internet les 5 o 6 pel·lícules principals que s'estrenen el divendres {data_divendres} a les sales de Mallorca:
+AVUI ÉS {avui_str}.
+Cerca a Google les 5 o 6 pel·lícules principals que s'estrenen aquest divendres {data_divendres} (any {any_actual}) a les sales de cinema de Mallorca:
 CineCiutat (Palma), Aficine (Augusta, Ocimax Palma, Rívoli), Artesiete FAN (Palma), Cinesa Mallorca Fashion Outlet / Festival Park (Marratxí) i Ocine Premium Porto Pi (Palma).
+
+REGLA CRÍTICA DE DATES:
+- Verifica que siguin estrenes confirmades per al {data_divendres} i descarta pel·lícules d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
 
 Elabora un dossier informatiu detallat en text pla per a un periodista de cultura. Per a CADA pel·lícula, cerca i inclou obligatòriament:
 - Títol exacte (i títol original si és estrangera).
@@ -81,12 +88,16 @@ Elabora un dossier informatiu detallat en text pla per a un periodista de cultur
 PROHIBIT incloure referències ni atribucions a altres mitjans de comunicació o portals externs. No escriguis cap article encara, només el dossier ric en dades sobre les pel·lícules.
 """
 
-    response = client.responses.create(
-        model="gpt-4o",
-        tools=[{"type": "web_search"}],
-        input=prompt_cerca
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt_cerca,
+        config=types.GenerateContentConfig(
+            tools=[{"google_search": {}}],
+            temperature=0.2,
+            max_output_tokens=8192,
+        )
     )
-    return response.output_text
+    return response.text or ""
 
 
 def redactar_estrenes_cat(data_divendres, dossier):
@@ -96,4 +107,61 @@ Redacta una crònica periodística en català d'estrenes de cinema a Mallorca pe
 
 TRACTAMENT DE LA INFORMACIÓ:
 - Mirada periodística: Identifica el fet noticiable principal (l'estrena més potent o el fil conductor de la cartellera) abans de redactar. Aquest fet ha de marcar l'enfocament del lead i l'ordre de la informació. Mantén un to clar, neutral, rigorós i imparcial. No emetis judicis de valor personals ni utilitzis la primera persona.
-- Base estricta: Extreu la màxima informació rellevant del dossier per crear un article profund i complet. NO inventis fets, NO facis suposicions i
+- Base estricta: Extreu la màxima informació rellevant del dossier per crear un article profund i complet. NO inventis fets, NO facis suposicions i NO afegeixis dades que no figurin al dossier.
+- Protagonisme absolut per a les pel·lícules (80% cinema, 20% sales): Dedica el gruix de cada paràgraf a explicar bé de què va la pel·lícula, quin enfocament té, qui la dirigeix, qui la protagonitza i quin interès cultural aporta. NO facis llistats mecànics ni paràgrafs buits parlant només de cines.
+- Prohibit repetir fórmules ni dates: La data d'estrena ({data_divendres}) només s'escriu UNA vegada, al primer paràgraf (lead). NO repeteixis mai "també s'estrena divendres", "arriba a Espanya i Mallorca", etc. Per indicar les sales, fes servir una sola frase curta i natural al final del comentari de cada film (ex: "Es pot veure a <strong>CineCiutat</strong> i <strong>Augusta</strong> en VOSE.").
+- Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres diaris, revistes o portals externs.
+- Estructura i estil: Piràmide invertida, 5W al lead, frases curtes i fluides, sense tòpics ("epicentre cultural", "oferta variada", "no es pot perdre"). Noms propis, sales de Mallorca i títols originals sense traduir.
+- SEO i format HTML: Agrupa les pel·lícules en 3 blocs temàtics amb subtítols <h2> descriptius (sense H3 ni H4). Aplica negretes només amb <strong>...</strong> a directors, intèrprets clau, sales/municipis de Mallorca i la data d'estrena. NO afegeixis cap secció de "Dades pràctiques" ni línia <hr> al final.
+
+Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
+{{
+  "titol": "Titular periodístic atractiu de màxim 65 caràcters",
+  "extracte": "Meta descripció / resum SEO de màxim 145 caràcters",
+  "etiquetes": ["Cinema", "Estrenes", "Mallorca", "Palma", "CineCiutat"],
+  "contingut_html": "<p>Cos complet de l'article en HTML net...</p>"
+}}
+"""
+
+    respuesta = client.models.generate_content(
+        model="gemini-2.5-pro",
+        contents=dossier,
+        config=types.GenerateContentConfig(
+            system_instruction=prompt_sistema,
+            temperature=0.35,
+            max_output_tokens=16384,
+            response_mime_type="application/json",
+        )
+    )
+    texto = (respuesta.text or "").strip()
+    texto = re.sub(r"^```json\s*", "", texto, flags=re.IGNORECASE)
+    texto = re.sub(r"\s*```$", "", texto)
+    return json.loads(texto)
+
+
+def publicar_wordpress(article):
+    contingut_net = limpiar_y_formatear_html(article["contingut_html"])
+    tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
+    payload = {
+        "title": article["titol"],
+        "content": contingut_net,
+        "excerpt": article.get("extracte", ""),
+        "status": ESTAT_PUBLICACIO,
+        "categories": [CAT_CINEMA_ID],
+        "featured_media": IMATGE_DESTACADA_ID,
+        "tags": tag_ids,
+    }
+    resp = requests.post(f"{WP_BASE_URL}/posts", auth=WP_AUTH, json=payload, timeout=30)
+    resp.raise_for_status()
+    dades = resp.json()
+    print(f"Entrada creada ({ESTAT_PUBLICACIO})! [{article['titol']}] ID: {dades.get('id')} -> {dades.get('link')}")
+
+
+if __name__ == "__main__":
+    data_divendres = obtenir_data_divendres()
+    print(f"Cercant estrenes per al divendres {data_divendres}...")
+    dossier = cercar_dossier_estrenes(data_divendres)
+    if dossier:
+        article = redactar_estrenes_cat(data_divendres, dossier)
+        if article and article.get("contingut_html"):
+            publicar_wordpress(article)
