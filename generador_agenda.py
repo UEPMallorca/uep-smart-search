@@ -1,11 +1,13 @@
 import os
 import re
 import json
+import time
 import argparse
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime, timedelta
-from openai import OpenAI
+from google import genai
+from google.genai import types
 
 PALABRAS_EXCLUIDAS = [
     "eivissa", "ibiza", "formentera", "menorca",
@@ -184,7 +186,7 @@ def coincide_fecha(evento, fechas_objetivo):
     return False
 
 
-def extraer_ficha_web(url, max_chars=2500):
+def extraer_ficha_web(url, max_chars=3000):
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -221,7 +223,7 @@ def extreure_cartelleres_directes(tipo):
     blocs = []
     for nom, url in fonts:
         print(f"Llegint cartellera directa: {url}")
-        text = extraer_ficha_web(url, max_chars=8000)
+        text = extraer_ficha_web(url, max_chars=9000)
         if text:
             print(f"  -> OK ({len(text)} caràcters). Mostra: {text[:150].replace(chr(10), ' ')}")
             blocs.append(f"=== CARTELLERA DIRECTA: {nom} ===\n{text}")
@@ -250,7 +252,7 @@ def configurar_formato(tipo):
         return (
             f"Agenda cultural del dissabte {f.strftime('%d/%m/%Y')} a Mallorca",
             f"Agenda cultural del sábado {f.strftime('%d/%m/%Y')} en Mallorca",
-            f"Redacta una agenda cultural molt completa i detallada per al dissabte {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell dissabte).",
+            f"Redacta una agenda cultural molt extensa, rica i detallada per al dissabte {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell dissabte).",
             [f]
         )
     elif tipo == "domingo":
@@ -259,7 +261,7 @@ def configurar_formato(tipo):
         return (
             f"Agenda cultural del diumenge {f.strftime('%d/%m/%Y')} a Mallorca",
             f"Agenda cultural del domingo {f.strftime('%d/%m/%Y')} en Mallorca",
-            f"Redacta una agenda cultural molt completa i detallada per al diumenge {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell diumenge).",
+            f"Redacta una agenda cultural molt extensa, rica i detallada per al diumenge {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell diumenge).",
             [f]
         )
     elif tipo == "conciertos_semana":
@@ -377,9 +379,9 @@ def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
                 enriquecidos_wp.append({
                     "origen": origen,
                     "titol": titol,
-                    "resum": texto_completo[:350],
+                    "resum": texto_completo[:400],
                     "enllac": enllac,
-                    "fitxa_completa": texto_completo[:2500]
+                    "fitxa_completa": texto_completo[:3000]
                 })
         except Exception as e:
             print(f"Avís llegint categoria '{slug}' de WP: {e}")
@@ -459,7 +461,7 @@ FILTRE LITERARI ESTRICTE:
 
     prompt_cerca = f"""
 AVUI ÉS {avui_str}.
-Cerca a internet la programació FUTURA I CONFIRMADA de {disciplina} per a CADA UN d'aquests espais concrets de Mallorca ({zona}) {rang_dates}:
+Cerca a Google la programació FUTURA I CONFIRMADA de {disciplina} per a CADA UN d'aquests espais concrets de Mallorca ({zona}) {rang_dates}:
 {salas_str}
 {restriccio_extra}
 REGLA CRÍTICA DE DATES:
@@ -471,21 +473,26 @@ REGLA DE FONTS:
 - Revisa específicament la programació de CADA espai de la llista (no te'n saltis cap).
 - PROHIBIT citar o enllaçar altres mitjans o portals externs (mai youthing.es, bonart.cat, diariodemallorca, ultimahora, dbalears, arabalears, mallorcadiario, artsmallorca, etc.).
 
-Per a CADA espectacle/acte confirmat, indica:
-- Títol, autor/a, director/a o companyia/artista.
+Per a CADA espectacle/acte confirmat, dona una fitxa extensa amb:
+- Títol complet, autor/a, director/a, editorial o companyia/artista.
 - Data exacta amb any ({any_actual}) i hora.
-- Sala/espai, municipi i preu si consta.
-- Sinopsi o descripció de 2-3 frases.
+- Sala/espai, municipi i preu de l'entrada si consta.
+- Sinopsi, programa o descripció detallada de 3-4 frases.
 
 Si d'algun espai concret no hi ha programació confirmada en aquestes dates, no t'inventis res.
 """
-    print(f"Cercant [{zona}] -> {salas_str}")
-    response = client.responses.create(
-        model="gpt-4o",
-        tools=[{"type": "web_search"}],
-        input=prompt_cerca
+    print(f"Cercant amb Gemini [{zona}] -> {salas_str}")
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt_cerca,
+        config=types.GenerateContentConfig(
+            tools=[{"google_search": {}}],
+            temperature=0.2,
+            max_output_tokens=8192,
+        )
     )
-    return response.output_text
+    time.sleep(2)
+    return response.text or ""
 
 
 def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, mida_bloc=3):
@@ -584,18 +591,18 @@ Avui és {fecha_hoy}.
 DATES VÀLIDES: {dies_permesos}.
 OBJECTIU: {instruccion_filtro}
 
-Redacta una notícia periodística d'agenda EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+Redacta una notícia periodística d'agenda MOLT EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
 
-TRACTAMENT DE LA INFORMACIÓ I PRIORITAT ABSOLUTA:
+TRACTAMENT DE LA INFORMACIÓ I EXTENSIÓ OBLIGATÒRIA:
 - PRIORITAT UEP! MALLORCA: Inclou TOTS i CADA UN dels elements marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA UEP!] que encaixin amb les dates vàlides ({dies_permesos}) o que siguin exposicions confirmades com a vigents avui ({fecha_hoy}). NO n'ometis ni un sol.
 - Afegeix també TOTS els actes confirmats de les [CARTELLERES DIRECTES] i la [PROGRAMACIÓ EXTERNA] que caiguin dins d'aquestes dates ({dies_permesos}). Si un acte apareix a UEP! i també fora, fusiona'l mantenint SEMPRE l'enllaç d'UEP! Mallorca.
-{extra_literatura}- NO RESUMEIXIS: Dedica com a mínim 3 o 4 frases desenvolupades a cada proposta principal (explicant de què tracta l'obra, concert, exposició o llibre, qui hi participa, i integrant dia, hora, sala, municipi i preu si consta). PROHIBIT agrupar 3 o 4 espectacles en una sola frase telegràfica.
+{extra_literatura}- EXTENSIÓ PER ESPECTACLE (REGLA D'OR): Desenvolupa cada proposta principal en profunditat (4 o 5 frases ben construïdes per acte, formant un o dos paràgrafs propis per a cada espectacle rellevant). Explica de què tracta l'obra, concert, exposició o llibre, qui l'interpreta o dirigeix, el context de la proposta, i integra-hi de manera fluida el dia exacte, l'hora, la sala, el municipi i el preu si consta. PROHIBIT resumir, condensar o agrupar diversos espectacles en llistes curtes o frases telegràfiques.
 - Control de dates i disciplina: Descarta qualsevol acte anterior a {fecha_hoy} (llevat d'exposicions vigents o recomanacions literàries recents en literatura_semana), qualsevol acte fora de la disciplina demanada i qualsevol acte d'Eivissa, Menorca o Formentera.
 - Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives sense citar mai la font. Si un acte no té notícia a UEP!, remet únicament al nom de la sala/llibreria/museu (o a la seva web oficial si consta al dossier).
 - Mirada periodística i estructura: El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals. To clar, neutral i rigorós, sense primera persona.
 
 ESTIL DE REDACCIÓ:
-- Frases curtes, dinàmiques i fluides.
+- Frases clares, dinàmiques i ben enllaçades.
 - Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre de la cultura", "oferta variada", "promet emocionar" o "experiència única".
 - Noms propis, institucions i títols d'obres: mai traduïts ni adaptats; respecta l'original.
 - Integra els enllaços d'UEP! de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
@@ -614,25 +621,25 @@ BLOC DE REDACCIÓ AL FINAL (separat per <hr>):
 Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <body>).
 """
 
-    respuesta = client.chat.completions.create(
-        model="gpt-4o",
-        temperature=0.35,
-        max_tokens=8192,
-        messages=[
-            {"role": "system", "content": prompt_sistema},
-            {"role": "user", "content": dossier}
-        ]
+    respuesta = client.models.generate_content(
+        model="gemini-2.5-pro",
+        contents=dossier,
+        config=types.GenerateContentConfig(
+            system_instruction=prompt_sistema,
+            temperature=0.35,
+            max_output_tokens=16384,
+        )
     )
-    return limpiar_y_formatear_html(respuesta.choices[0].message.content)
+    return limpiar_y_formatear_html(respuesta.text or "")
 
 
 def adaptar_noticia_es(client, html_cat):
     prompt_sistema = """
 Actua com una periodista experimentada d'UEP! Mallorca.
-Genera una versió íntegra en castellà de la notícia següent (incloent les 3 opcions de titular de màxim 60 caràcters, la meta descripció de màxim 140 caràcters i els posts per a xarxes socials després de l'<hr>).
+Genera una versió íntegra i igualment extensa en castellà de la notícia següent (incloent les 3 opcions de titular de màxim 60 caràcters, la meta descripció de màxim 140 caràcters i els posts per a xarxes socials després de l'<hr>).
 
 REGLES ESTRICTES:
-1. No ha de ser una traducció literal, sinó una adaptació periodística amb el mateix rigor, sense resumir ni ometre absolutament cap esdeveniment, detall, horari, preu ni enllaç (<a href="..." target="_blank" rel="noopener noreferrer">).
+1. No ha de ser una traducció literal, sinó una adaptació periodística amb el mateix rigor i la mateixa extensió, sense resumir, retallar ni ometre absolutament cap esdeveniment, detall, horari, preu ni enllaç (<a href="..." target="_blank" rel="noopener noreferrer">).
 2. Contextualitza lleugerament els conceptes culturals, festivitats o institucions molt locals perquè un lector castellanoparlant no familiaritzat els comprengui, mantenint l'essència original, però EVITA explicacions innecessàries com "Consell de Mallorca (gobierno insular)" o "Xeremiers (gaiteros)".
 3. Respecta els noms propis, espais culturals, festivals i títols originals d'obres sense traduir-los.
 4. Mantén la mateixa estructura de <h2> i <p> (sense H3, H4 ni secció de "Datos prácticos").
@@ -643,16 +650,16 @@ REGLES ESTRICTES:
 Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <body>).
 """
 
-    respuesta = client.chat.completions.create(
-        model="gpt-4o",
-        temperature=0.3,
-        max_tokens=8192,
-        messages=[
-            {"role": "system", "content": prompt_sistema},
-            {"role": "user", "content": html_cat}
-        ]
+    respuesta = client.models.generate_content(
+        model="gemini-2.5-pro",
+        contents=html_cat,
+        config=types.GenerateContentConfig(
+            system_instruction=prompt_sistema,
+            temperature=0.3,
+            max_output_tokens=16384,
+        )
     )
-    return limpiar_y_formatear_html(respuesta.choices[0].message.content)
+    return limpiar_y_formatear_html(respuesta.text or "")
 
 
 def enviar_borrador_wordpress(titulo, contenido_html):
@@ -686,7 +693,7 @@ if __name__ == "__main__":
 
     titulo_cat, titulo_es, instruccion, fechas = configurar_formato(args.tipus)
     eventos = cargar_eventos_enriquecidos(fechas, args.tipus)
-    client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     dossier_externo = cercar_agenda_externa(client, args.tipus, fechas)
 
     if not eventos and not dossier_externo:
