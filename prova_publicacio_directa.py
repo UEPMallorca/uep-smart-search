@@ -9,6 +9,9 @@ from google.genai import types
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
+MODELS_CERCA = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash-lite"]
+
 # --- CONFIGURACIÓ DE PROVA ---
 CAT_CINEMA_ID = 176
 IMATGE_DESTACADA_ID = 72976
@@ -17,6 +20,24 @@ ESTAT_PUBLICACIO = "draft"  # Canvia a "publish" només quan validis la vista pr
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
+
+
+def generar_amb_fallback(client, models, contents, config):
+    ultim_error = None
+    for model_name in models:
+        try:
+            return client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config
+            )
+        except Exception as e:
+            if "404" in str(e) or "NOT_FOUND" in str(e):
+                print(f"Avís: el model {model_name} no està disponible (404), provant següent opció...")
+                ultim_error = e
+                continue
+            raise
+    raise ultim_error
 
 
 def obtenir_data_divendres():
@@ -88,10 +109,11 @@ Elabora un dossier informatiu detallat en text pla per a un periodista de cultur
 PROHIBIT incloure referències ni atribucions a altres mitjans de comunicació o portals externs. No escriguis cap article encara, només el dossier ric en dades sobre les pel·lícules.
 """
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt_cerca,
-        config=types.GenerateContentConfig(
+    response = generar_amb_fallback(
+        client,
+        MODELS_CERCA,
+        prompt_cerca,
+        types.GenerateContentConfig(
             tools=[{"google_search": {}}],
             temperature=0.2,
             max_output_tokens=8192,
@@ -123,10 +145,11 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
 }}
 """
 
-    respuesta = client.models.generate_content(
-        model="gemini-2.5-pro",
-        contents=dossier,
-        config=types.GenerateContentConfig(
+    respuesta = generar_amb_fallback(
+        client,
+        MODELS_REDACCIO,
+        dossier,
+        types.GenerateContentConfig(
             system_instruction=prompt_sistema,
             temperature=0.35,
             max_output_tokens=16384,
