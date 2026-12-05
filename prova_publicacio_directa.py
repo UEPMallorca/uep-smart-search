@@ -48,6 +48,7 @@ def obtenir_data_divendres():
 
 
 def limpiar_y_formatear_html(html):
+    html = re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", html, flags=re.IGNORECASE)
     html = re.sub(r"^```html\s*", "", html.strip(), flags=re.IGNORECASE)
     html = re.sub(r"\s*```$", "", html.strip())
     html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
