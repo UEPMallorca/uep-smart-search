@@ -22,6 +22,8 @@ on:
     - cron: '0 7 * * 2'
     # Dimecres a les 07:00 UTC -> Exposicions de la setmana
     - cron: '0 7 * * 3'
+    # Dijous a les 07:00 UTC -> Literatura de la setmana
+    - cron: '0 7 * * 4'
     # Divendres a les 07:00 UTC -> Agenda del dissabte
     - cron: '0 7 * * 5'
     # Dissabte a les 07:00 UTC -> Agenda del diumenge
@@ -54,6 +56,8 @@ jobs:
             python generador_agenda.py --tipus teatro_semana
           elif [ "$(date +%u)" == "3" ]; then
             python generador_agenda.py --tipus exposiciones_semana
+          elif [ "$(date +%u)" == "4" ]; then
+            python generador_agenda.py --tipus literatura_semana
           elif [ "$(date +%u)" == "5" ]; then
             python generador_agenda.py --tipus sabado
           elif [ "$(date +%u)" == "6" ]; then
