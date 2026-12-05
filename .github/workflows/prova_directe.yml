@@ -1,10 +1,13 @@
-name: Prova Publicació Directa (Manual)
+name: Estrenes de Cinema (Automàtic)
 
 on:
+  schedule:
+    # Divendres a les 07:30 UTC (08:30 a Mallorca a l'hivern / 09:30 a l'estiu)
+    - cron: '30 7 * * 5'
   workflow_dispatch:
 
 jobs:
-  prova-directe:
+  publicar-cinema:
     runs-on: ubuntu-latest
 
     steps:
@@ -21,7 +24,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install google-genai requests beautifulsoup4
 
-      - name: Executar prova de publicació directa
+      - name: Publicar estrenes de cinema
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WP_USER: ${{ secrets.WP_USER }}
