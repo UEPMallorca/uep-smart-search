@@ -3,7 +3,7 @@ name: Estrenes de Cinema (Automàtic)
 on:
   schedule:
     # Divendres a les 07:30 UTC (08:30 a Mallorca a l'hivern / 09:30 a l'estiu)
-    - cron: '30 7 * * 5'
+    - cron: '30 8 * * 5'
   workflow_dispatch:
 
 jobs:
