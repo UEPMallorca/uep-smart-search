@@ -135,11 +135,13 @@ TRACTAMENT DE LA INFORMACIÓ:
 - Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres diaris, revistes o portals externs.
 - Estructura i estil: Piràmide invertida, 5W al lead, frases curtes i fluides, sense tòpics ("epicentre cultural", "oferta variada", "no es pot perdre"). Noms propis, sales de Mallorca i títols originals sense traduir.
 - SEO i format HTML: Agrupa les pel·lícules en 3 blocs temàtics amb subtítols <h2> descriptius (sense H3 ni H4). Aplica negretes només amb <strong>...</strong> a directors, intèrprets clau, sales/municipis de Mallorca i la data d'estrena. NO afegeixis cap secció de "Dades pràctiques" ni línia <hr> al final.
+- Optimització Yoast SEO: Defineix una "frase_clau" de 2 a 4 paraules (per exemple "estrenes cinema Mallorca" o el nom de la pel·lícula principal + "Mallorca") i assegura't que aquesta frase exacta apareix dins del "titol", dins del primer paràgraf (<p>) del text i dins de la "metadescripcio".
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
 {{
-  "titol": "Titular periodístic atractiu de màxim 60 caràcters",
-  "extracte": "Meta descripció / resum SEO de màxim 140 caràcters",
+  "titol": "Titular periodístic atractiu de màxim 60 caràcters que inclogui la frase_clau",
+  "frase_clau": "Frase clau objectiu SEO de 2 a 4 paraules",
+  "metadescripcio": "Meta descripció SEO de 125 a 140 caràcters que inclogui la frase_clau",
   "etiquetes": ["Cinema", "Estrenes", "Mallorca", "Palma", "CineCiutat"],
   "contingut_html": "<p>Cos complet de l'article en HTML net...</p>"
 }}
@@ -165,14 +167,21 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
 def publicar_wordpress(article):
     contingut_net = limpiar_y_formatear_html(article["contingut_html"])
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
+    metadesc = article.get("metadescripcio", "")
+    frase_clau = article.get("frase_clau", "")
+
     payload = {
         "title": article["titol"],
         "content": contingut_net,
-        "excerpt": article.get("extracte", ""),
+        "excerpt": metadesc,
         "status": ESTAT_PUBLICACIO,
         "categories": [CAT_CINEMA_ID],
         "featured_media": IMATGE_DESTACADA_ID,
         "tags": tag_ids,
+        "meta": {
+            "_yoast_wpseo_focuskw": frase_clau,
+            "_yoast_wpseo_metadesc": metadesc,
+        },
     }
     resp = requests.post(f"{WP_BASE_URL}/posts", auth=WP_AUTH, json=payload, timeout=30)
     resp.raise_for_status()
