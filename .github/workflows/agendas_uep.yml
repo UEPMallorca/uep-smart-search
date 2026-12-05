@@ -15,19 +15,22 @@ on:
           - teatro_semana
           - exposiciones_semana
           - literatura_semana
+          - suplement_diumenge
   schedule:
-    # Dilluns a les 07:00 UTC (08:00 hora Palma) -> Concerts de la setmana
-    - cron: '0 7 * * 1'
-    # Dimarts a les 07:00 UTC -> Teatre de la setmana
-    - cron: '0 7 * * 2'
-    # Dimecres a les 07:00 UTC -> Exposicions de la setmana
-    - cron: '0 7 * * 3'
-    # Dijous a les 07:00 UTC -> Literatura de la setmana
-    - cron: '0 7 * * 4'
-    # Divendres a les 07:00 UTC -> Agenda del dissabte
-    - cron: '0 7 * * 5'
-    # Dissabte a les 07:00 UTC -> Agenda del diumenge
-    - cron: '0 7 * * 6'
+    # Dilluns a les 08:00 UTC (09:00 hora Palma a l'hivern) -> Concerts de la setmana
+    - cron: '0 8 * * 1'
+    # Dimarts a les 08:00 UTC (09:00 hora Palma) -> Teatre de la setmana
+    - cron: '0 8 * * 2'
+    # Dimecres a les 08:00 UTC (09:00 hora Palma) -> Exposicions de la setmana
+    - cron: '0 8 * * 3'
+    # Dijous a les 08:00 UTC (09:00 hora Palma) -> Literatura de la setmana
+    - cron: '0 8 * * 4'
+    # Divendres a les 08:00 UTC (09:00 hora Palma) -> Agenda del dissabte
+    - cron: '0 8 * * 5'
+    # Dissabte a les 08:00 UTC (09:00 hora Palma) -> Agenda del diumenge
+    - cron: '0 8 * * 6'
+    # Diumenge a les 08:00 UTC (09:00 hora Palma) -> Suplement cultural setmanal
+    - cron: '0 8 * * 0'
 
 jobs:
   generar:
@@ -62,4 +65,6 @@ jobs:
             python generador_agenda.py --tipus sabado
           elif [ "$(date +%u)" == "6" ]; then
             python generador_agenda.py --tipus domingo
+          elif [ "$(date +%u)" == "7" ]; then
+            python generador_agenda.py --tipus suplement_diumenge
           fi
