@@ -12,6 +12,27 @@ from google.genai import types
 MODELS_CERCA = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash-lite"]
 
+WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
+WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
+
+IMATGES_FIXES = {
+    "sabado": 74212,
+    "domingo": 74213,
+    "conciertos_semana": 74214,
+    "teatro_semana": 74215,
+    "exposiciones_semana": 74216,
+    "literatura_semana": 74217,
+}
+
+CATEGORIES_SLUGS = {
+    "sabado": ["agenda", "altres", "cultura"],
+    "domingo": ["agenda", "altres", "cultura"],
+    "conciertos_semana": ["musica"],
+    "teatro_semana": ["teatre"],
+    "exposiciones_semana": ["exposicions"],
+    "literatura_semana": ["literatura"],
+}
+
 PALABRAS_EXCLUIDAS = [
     "eivissa", "ibiza", "formentera", "menorca",
     "maó", "mahón", "mahon", "ciutadella", "alaior", "es mercadal",
@@ -272,7 +293,6 @@ def configurar_formato(tipo):
         f = hoy + timedelta(days=dias)
         return (
             f"Agenda cultural del dissabte {f.strftime('%d/%m/%Y')} a Mallorca",
-            f"Agenda cultural del sábado {f.strftime('%d/%m/%Y')} en Mallorca",
             f"Redacta una agenda cultural molt extensa, rica i detallada per al dissabte {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell dissabte).",
             [f]
         )
@@ -281,7 +301,6 @@ def configurar_formato(tipo):
         f = hoy + timedelta(days=dias)
         return (
             f"Agenda cultural del diumenge {f.strftime('%d/%m/%Y')} a Mallorca",
-            f"Agenda cultural del domingo {f.strftime('%d/%m/%Y')} en Mallorca",
             f"Redacta una agenda cultural molt extensa, rica i detallada per al diumenge {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell diumenge).",
             [f]
         )
@@ -289,7 +308,6 @@ def configurar_formato(tipo):
         fechas = [hoy + timedelta(days=i) for i in range(7)]
         return (
             f"Concerts de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
-            f"Conciertos de la semana en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
             f"Selecciona ÚNICAMENT concerts i música en directe entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta teatre i altres disciplines.",
             fechas
         )
@@ -297,7 +315,6 @@ def configurar_formato(tipo):
         fechas = [hoy + timedelta(days=i) for i in range(7)]
         return (
             f"Teatre de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
-            f"Teatro de la semana en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
             f"Selecciona ÚNICAMENT teatre, dansa, monòlegs i arts escèniques entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta concerts.",
             fechas
         )
@@ -305,7 +322,6 @@ def configurar_formato(tipo):
         fechas = [hoy + timedelta(days=i) for i in range(7)]
         return (
             f"Exposicions de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
-            f"Exposiciones de la semana en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
             f"Selecciona ÚNICAMENT exposicions d'art, fotografia, escultura i inauguracions vigents o que obrin portes a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta concerts, teatre i qualsevol espai de Menorca o Eivissa.",
             fechas
         )
@@ -313,7 +329,6 @@ def configurar_formato(tipo):
         fechas = [hoy + timedelta(days=i) for i in range(7)]
         return (
             f"Presentacions de llibres i agenda literària a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
-            f"Presentaciones de libros y agenda literaria en Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
             f"Selecciona EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades literàries a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}, i afegeix al final un bloc <h2> amb els darrers llibres recomanats o ressenyats a UEP! Mallorca (els elements marcats com a RECOMANACIÓ LITERÀRIA). DESCARTA RADICALMENT qualsevol obra de teatre, concert o acte anterior a avui ({fechas[0].strftime('%d/%m/%Y')}).",
             fechas
         )
@@ -322,7 +337,7 @@ def configurar_formato(tipo):
 
 def obtenir_id_categoria_wp(slug):
     try:
-        url = "https://uepmallorca.app/wp-json/wp/v2/categories"
+        url = f"{WP_BASE_URL}/categories"
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         r = requests.get(url, headers=headers, params={"slug": slug}, timeout=15)
         if r.status_code == 200 and r.json():
@@ -330,6 +345,43 @@ def obtenir_id_categoria_wp(slug):
     except Exception as e:
         print(f"Avís obtenint ID de categoria '{slug}': {e}")
     return None
+
+
+def obtenir_categoria_publicacio(tipo):
+    for slug in CATEGORIES_SLUGS.get(tipo, ["altres"]):
+        cat_id = obtenir_id_categoria_wp(slug)
+        if cat_id:
+            print(f"Categoria de publicació assignada: '{slug}' (ID {cat_id})")
+            return [cat_id]
+    return []
+
+
+def obtenir_o_crear_etiquetes(llista_noms):
+    ids = []
+    for nom in llista_noms:
+        nom_net = nom.strip()
+        if not nom_net:
+            continue
+        r = requests.get(
+            f"{WP_BASE_URL}/tags",
+            params={"search": nom_net},
+            auth=WP_AUTH,
+            timeout=15
+        )
+        if r.status_code == 200:
+            coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
+            if coincidencies:
+                ids.append(coincidencies[0]["id"])
+                continue
+        r_create = requests.post(
+            f"{WP_BASE_URL}/tags",
+            json={"name": nom_net},
+            auth=WP_AUTH,
+            timeout=15
+        )
+        if r_create.status_code in (200, 201):
+            ids.append(r_create.json()["id"])
+    return ids
 
 
 def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
@@ -364,7 +416,7 @@ def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
             "after": data_limit
         }
         try:
-            r = requests.get("https://uepmallorca.app/wp-json/wp/v2/posts", headers=headers, params=params, timeout=20)
+            r = requests.get(f"{WP_BASE_URL}/posts", headers=headers, params=params, timeout=20)
             if r.status_code != 200:
                 print(f"Avís llegint categoria '{slug}' (status {r.status_code}).")
                 continue
@@ -582,7 +634,7 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
     )
 
 
-def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, tipo, dossier_externo=""):
+def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, tipo, titol_referencia, dossier_externo=""):
     fecha_hoy = datetime.now().strftime("%d/%m/%Y")
     dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
 
@@ -612,9 +664,10 @@ def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, t
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
 Avui és {fecha_hoy}.
 DATES VÀLIDES: {dies_permesos}.
+TEMA DE REFERÈNCIA: {titol_referencia}.
 OBJECTIU: {instruccion_filtro}
 
-Redacta una notícia periodística d'agenda MOLT EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+Redacta una notícia periodística d'agenda MOLT EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari (sense notes internes, sense propostes de titulars, sense línia <hr> ni posts de xarxes dins del cos). Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
 
 TRACTAMENT DE LA INFORMACIÓ I EXTENSIÓ OBLIGATÒRIA:
 - PRIORITAT UEP! MALLORCA: Inclou TOTS i CADA UN dels elements marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA UEP!] que encaixin amb les dates vàlides ({dies_permesos}) o que siguin exposicions confirmades com a vigents avui ({fecha_hoy}). NO n'ometis ni un sol.
@@ -633,15 +686,17 @@ ESTIL DE REDACCIÓ:
 SEO I FORMATS (REGLES ESTRICTES):
 - Jerarquia de Subtítols (H2): Divideix el text en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
 - SEO Local i Retenció visual: Aplica negretes (exclusivament amb <strong>...</strong>, mai asteriscos ** ni cites numèriques [1]) únicament a les entitats més importants: noms clau, municipis o espais culturals de Mallorca, i dates rellevants.
-- Densitat de Paraules Clau: Assegura't que el concepte clau aparegui al primer paràgraf i unes 2 vegades més al llarg del text.
-- NO afegeixis cap caixa ni secció de "Dades pràctiques" al final.
+- Optimització Yoast SEO: Defineix una "frase_clau" de 2 a 4 paraules (per exemple "concerts a Mallorca", "teatre a Mallorca", "exposicions a Mallorca", "agenda cultural Mallorca", etc.) i assegura't que aquesta frase exacta apareix dins del "titol", dins del primer paràgraf (<p>) del cos i dins de la "metadescripcio".
+- NO afegeixis cap caixa de "Dades pràctiques", ni línia <hr>, ni propostes de titulars ni posts de xarxes socials al final del text.
 
-BLOC DE REDACCIÓ AL FINAL (separat per <hr>):
-- Propostes de Titular: 3 opcions (màx. 60 caràcters) fugint del to institucional o d'agenda plana: 1) Periodístic, 2) Google Discover, 3) SEO.
-- Meta descripció: Màxim 140 caràcters incloent la paraula clau principal.
-- Xarxes Socials: Posts per a Instagram, Facebook, Threads i Bluesky (Threads/Bluesky màx. 280 caràcters; Instagram/Facebook to natural; sense "llegeix més"; 3-4 hashtags locals).
-
-Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <body>).
+Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
+{{
+  "titol": "Titular periodístic atractiu de màxim 65 caràcters que inclogui la frase_clau",
+  "frase_clau": "Frase clau objectiu SEO de 2 a 4 paraules",
+  "metadescripcio": "Meta descripció SEO de 125 a 145 caràcters que inclogui la frase_clau",
+  "etiquetes": ["Cultura", "Mallorca", "Palma"],
+  "contingut_html": "<p>Cos complet de l'article en HTML net...</p>"
+}}
 """
 
     respuesta = generar_amb_fallback(
@@ -652,52 +707,42 @@ Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <
             system_instruction=prompt_sistema,
             temperature=0.35,
             max_output_tokens=16384,
+            response_mime_type="application/json",
         )
     )
-    return limpiar_y_formatear_html(respuesta.text or "")
+    texto = (respuesta.text or "").strip()
+    texto = re.sub(r"^```json\s*", "", texto, flags=re.IGNORECASE)
+    texto = re.sub(r"\s*```$", "", texto)
+    return json.loads(texto)
 
 
-def adaptar_noticia_es(client, html_cat):
-    prompt_sistema = """
-Actua com una periodista experimentada d'UEP! Mallorca.
-Genera una versió íntegra i igualment extensa en castellà de la notícia següent (incloent les 3 opcions de titular de màxim 60 caràcters, la meta descripció de màxim 140 caràcters i els posts per a xarxes socials després de l'<hr>).
+def publicar_wordpress(article, tipo, titol_defecte):
+    contingut_net = limpiar_y_formatear_html(article["contingut_html"])
+    tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
+    cat_ids = obtenir_categoria_publicacio(tipo)
+    imatge_id = IMATGES_FIXES[tipo]
 
-REGLES ESTRICTES:
-1. No ha de ser una traducció literal, sinó una adaptació periodística amb el mateix rigor i la mateixa extensió, sense resumir, retallar ni ometre absolutament cap esdeveniment, detall, horari, preu ni enllaç (<a href="..." target="_blank" rel="noopener noreferrer">).
-2. Contextualitza lleugerament els conceptes culturals, festivitats o institucions molt locals perquè un lector castellanoparlant no familiaritzat els comprengui, mantenint l'essència original, però EVITA explicacions innecessàries com "Consell de Mallorca (gobierno insular)" o "Xeremiers (gaiteros)".
-3. Respecta els noms propis, espais culturals, festivals i títols originals d'obres sense traduir-los.
-4. Mantén la mateixa estructura de <h2> i <p> (sense H3, H4 ni secció de "Datos prácticos").
-5. PROHIBIT citar o mencionar altres mitjans de comunicació o portals externs (mai "Más información en youthing.es", "bonart.cat" ni similars).
-6. Sense tòpics ni llenguatge administratiu. A les xarxes socials, no utilitzis "lee más" ni un to excessivament promocional, i inclou 3 o 4 hashtags rellevants i locals.
-7. Utilitza EXCLUSIVAMENT HTML net (<strong> per a negretes, mai asteriscos **).
+    titol = (article.get("titol") or titol_defecte).strip()
+    metadesc = (article.get("metadescripcio") or "").strip()
+    frase_clau = (article.get("frase_clau") or "").strip()
 
-Retorna ÚNICAMENT HTML net per a WordPress (sense etiquetes <html>, <head> ni <body>).
-"""
-
-    respuesta = generar_amb_fallback(
-        client,
-        MODELS_REDACCIO,
-        html_cat,
-        types.GenerateContentConfig(
-            system_instruction=prompt_sistema,
-            temperature=0.3,
-            max_output_tokens=16384,
-        )
-    )
-    return limpiar_y_formatear_html(respuesta.text or "")
-
-
-def enviar_borrador_wordpress(titulo, contenido_html):
-    url = "https://" + "uepmallorca.app/wp-json/wp/v2/posts"
-    auth = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
     payload = {
-        "title": titulo,
-        "content": contenido_html,
-        "status": "draft"
+        "title": titol,
+        "content": contingut_net,
+        "excerpt": metadesc,
+        "status": "publish",
+        "categories": cat_ids,
+        "featured_media": imatge_id,
+        "tags": tag_ids,
+        "meta": {
+            "_yoast_wpseo_focuskw": frase_clau,
+            "_yoast_wpseo_metadesc": metadesc,
+        },
     }
-    resp = requests.post(url, auth=auth, json=payload, timeout=30)
+    resp = requests.post(f"{WP_BASE_URL}/posts", auth=WP_AUTH, json=payload, timeout=30)
     resp.raise_for_status()
-    print(f"Esborrany creat correctament! [{titulo}] ID: {resp.json().get('id')}")
+    dades = resp.json()
+    print(f"Entrada publicada! [{titol}] (tipus={tipo}, imatge={imatge_id}, cats={cat_ids}) ID: {dades.get('id')} -> {dades.get('link')}")
 
 
 if __name__ == "__main__":
@@ -716,7 +761,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    titulo_cat, titulo_es, instruccion, fechas = configurar_formato(args.tipus)
+    titulo_cat, instruccion, fechas = configurar_formato(args.tipus)
     eventos = cargar_eventos_enriquecidos(fechas, args.tipus)
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     dossier_externo = cercar_agenda_externa(client, args.tipus, fechas)
@@ -724,9 +769,6 @@ if __name__ == "__main__":
     if not eventos and not dossier_externo:
         print("No s'han trobat esdeveniments per a aquest filtre.")
     else:
-        html_cat = redactar_noticia_cat(client, eventos, instruccion, fechas, args.tipus, dossier_externo)
-        if html_cat:
-            enviar_borrador_wordpress(f"[ESBORRANY CAT] {titulo_cat}", html_cat)
-            html_es = adaptar_noticia_es(client, html_cat)
-            if html_es:
-                enviar_borrador_wordpress(f"[BORRADOR ES] {titulo_es}", html_es)
+        article = redactar_noticia_cat(client, eventos, instruccion, fechas, args.tipus, titulo_cat, dossier_externo)
+        if article and article.get("contingut_html"):
+            publicar_wordpress(article, args.tipus, titulo_cat)
