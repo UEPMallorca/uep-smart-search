@@ -12,11 +12,11 @@ client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 MODELS_CERCA = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash-lite"]
 
-# --- CONFIGURACIÓ DE PROVA ---
+# --- CONFIGURACIÓ DE PUBLICACIÓ ---
 CAT_CINEMA_ID = 176
-IMATGE_DESTACADA_ID = 72976
-ESTAT_PUBLICACIO = "draft"  # Canvia a "publish" només quan validis la vista prèvia
-# -----------------------------
+IMATGE_DESTACADA_ID = 74218
+ESTAT_PUBLICACIO = "publish"
+# ----------------------------------
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
@@ -92,7 +92,7 @@ def cercar_dossier_estrenes(data_divendres):
     any_actual = datetime.now().year
     prompt_cerca = f"""
 AVUI ÉS {avui_str}.
-Cerca a Google les 5 o 6 pel·lícules principals que s'estrenen aquest divendres {data_divendres} (any {any_actual}) a les sales de cinema de Mallorca:
+Cerca a Google les pel·lícules que s'estrenen aquest divendres {data_divendres} (any {any_actual}) a les sales de cinema de Mallorca:
 CineCiutat (Palma), Aficine (Augusta, Ocimax Palma, Rívoli), Artesiete FAN (Palma), Cinesa Mallorca Fashion Outlet / Festival Park (Marratxí) i Ocine Premium Porto Pi (Palma).
 
 REGLA CRÍTICA DE DATES:
@@ -138,8 +138,8 @@ TRACTAMENT DE LA INFORMACIÓ:
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
 {{
-  "titol": "Titular periodístic atractiu de màxim 65 caràcters",
-  "extracte": "Meta descripció / resum SEO de màxim 145 caràcters",
+  "titol": "Titular periodístic atractiu de màxim 60 caràcters",
+  "extracte": "Meta descripció / resum SEO de màxim 140 caràcters",
   "etiquetes": ["Cinema", "Estrenes", "Mallorca", "Palma", "CineCiutat"],
   "contingut_html": "<p>Cos complet de l'article en HTML net...</p>"
 }}
