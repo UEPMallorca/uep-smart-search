@@ -57,7 +57,7 @@ def limpiar_y_formatear_html(html):
     for a in soup.find_all("a"):
         a["target"] = "_blank"
         a["rel"] = "noopener noreferrer"
-    return str(soup)
+    return str (soup)
 
 
 def obtenir_o_crear_etiquetes(llista_noms):
