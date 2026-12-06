@@ -19,7 +19,7 @@ from google import genai
 from google.genai import types
 
 # --- CONFIGURACIÓ ---
-ESTAT_PUBLICACIO = "draft"  # Canvia a "publish" quan validis la prova
+ESTAT_PUBLICACIO = "publish" # Canvia a "publish" quan validis la prova
 DIES_ENRERE_CORREUS = 2
 FITXER_REGISTRE = "correus_processats.json"
 MAX_CORREUS_PER_EXECUCIO = 20
@@ -435,7 +435,6 @@ def parsejar_correu(raw_bytes):
         if imgs_web and not imatges_candidates:
             imatges_candidates.extend(imgs_web)
 
-    # Deduplicar imatges idèntiques i prioritzar horitzontals grans per a la portada
     uniques = []
     vistos_hash = set()
     for im in imatges_candidates:
@@ -482,22 +481,33 @@ Actua com una periodista jove, feminista i experimentada de la secció de cultur
 
 TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
 Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, enllaços o cartells).
-Descarta'l (`"es_noticia_cultural_mallorca": false`) si es compleix qualsevol d'aquestes condicions:
+
+CRITERI GEOGRÀFIC I D'ACCÉS (MOLT IMPORTANT):
+1) ACTES PRESENCIALS (concerts, obres de teatre, exposicions, fires, xerrades o presentacions físiques):
+   - Només s'accepten si tenen lloc a MALLORCA.
+   - DESCARTA qualsevol acte presencial que es celebri a Madrid, Barcelona, Eivissa, Menorca, Formentera o qualsevol altre lloc fora de Mallorca.
+2) NOVETATS CULTURALS ACCESSIBLES DES DE MALLORCA (SÍ QUE S'ACCEPTEN encara que l'empresa o plataforma sigui de fora de l'illa):
+   - Publicació o llançament de LLIBRES (novetats editorials, novel·la, poesia, assaig, còmic) d'editorials de Mallorca o de fora de l'illa (Catalunya, Madrid, València, etc.), sobretot en català o castellà o d'interès cultural general.
+   - Estrenes de cinema, documentals o sèries a PLATAFORMES DIGITALS (Filmin, Movistar Plus+, 3Cat, IB3, Netflix, Max, Prime Video, Disney+, Apple TV+, etc.) i estrenes a sales de Mallorca.
+   - Llançaments de DISCOS o senzills musicals disponibles a plataformes digitals.
+   - Convocatòries, premis culturals o beques d'àmbit balear o estatal obertes a creadors de Mallorca.
+
+Descarta el correu (`"es_noticia_cultural_mallorca": false`) si es compleix qualsevol d'aquestes condicions:
 - És spam, publicitat comercial, factures, butlletins automàtics sense notícia o correus personals/administratius.
-- Tracta de política partidista, successos, esports, economia o notícies que NO són de cultura (arts escèniques, música, literatura, arts visuals, cinema, patrimoni, fires culturals o convocatòries artístiques).
-- L'activitat té lloc fora de Mallorca (Eivissa, Menorca, Formentera, península o estranger), llevat de convocatòries d'àmbit balear obertes a creadors de Mallorca.
-- És un esdeveniment ja passat o tracta del MATEIX acte, espectacle, llibre, exposició o nota de premsa que ja figura publicat o en esborrany en aquest llistat recent d'UEP! Mallorca (compara el tema, els protagonistes, l'espai i la data, encara que el titular o l'assumpte canviïn lleugerament):
+- Tracta de política partidista, successos, esports, economia o notícies que NO són de cultura.
+- És un acte presencial fora de Mallorca o un esdeveniment ja passat.
+- Tracta del MATEIX acte, espectacle, llibre, estrena o nota de premsa que ja figura publicat o en esborrany en aquest llistat recent d'UEP! Mallorca (compara el tema, els protagonistes, l'espai/plataforma i la data, encara que el titular o l'assumpte canviïn lleugerament):
 {entrades_wp_str}
 
 TASCA 2 — REDACCIÓ PERIODÍSTICA EN CATALÀ (REGLES UEP! MALLORCA):
-Si el correu SÍ és una notícia cultural vàlida i NO duplicada de Mallorca (`"es_noticia_cultural_mallorca": true`), redacta la notícia en català a partir, EXCLUSIVAMENT, del material proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari:
+Si el correu SÍ és una notícia cultural vàlida i NO duplicada (`"es_noticia_cultural_mallorca": true`), redacta la notícia en català a partir, EXCLUSIVAMENT, del material proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari:
 - Piràmide invertida i 5W al primer paràgraf (Qui, Què, Quan, On, Per què).
 - Humanitza el text perquè la lectura sigui natural i fluida. Frases curtes, dinàmiques, amb vocabulari precís i ric, sense adjectius valoratius ni llenguatge institucional/administratiu. No utilitzis la primera persona ni emetis judicis personals.
 - Base estricta: Extreu la màxima informació rellevant del text/adjunts/enllaç per crear un article complet, però NO inventis fets, NO facis suposicions i NO afegeixis dades (com preus o horaris) que no figurin al material original.
 - Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions i títols d'obres sense traduir-los ni adaptar-los.
-- Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a persones clau, municipis o espais culturals de Mallorca i dates rellevants.
+- Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a persones clau, municipis, editorials, plataformes o espais culturals i dates rellevants.
 - Densitat de paraula clau: Defineix una "frase_clau" de 2 a 4 paraules i assegura't que apareix de forma natural al "titol", al primer paràgraf (<p>), unes 2 vegades més al llarg del cos i dins de la "metadescripcio".
-- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda (dates, hores, ubicació, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si NO és un esdeveniment amb dades d'agenda, omet aquesta secció.
+- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial sense acte d'agenda, omet aquesta secció.
 - Sense blocs interns: NO afegeixis propostes de titulars, ni línia <hr>, ni posts per a xarxes socials dins del cos de l'article.
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 
@@ -662,7 +672,6 @@ def inserir_segona_imatge_cos(html, url_imatge, titol_alt):
 
 def vincular_imatge_a_post(post_id, media_id):
     headers = {"User-Agent": BROWSER_UA}
-    # 1) Vincular l'adjunt al post dins la Mediateca
     try:
         requests.post(
             f"{WP_BASE_URL}/media/{media_id}",
@@ -674,7 +683,6 @@ def vincular_imatge_a_post(post_id, media_id):
     except Exception:
         pass
 
-    # 2) Assegurar que featured_media queda gravat a l'entrada
     for endpoint in (f"{WP_BASE_URL}/posts/{post_id}", f"{WP_ALT_BASE_URL}/posts/{post_id}"):
         try:
             r = requests.post(
