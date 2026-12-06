@@ -17,6 +17,11 @@ FITXER_REGISTRE_XARXES = "xarxes_publicades.json"
 MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-flash", "gemini-2.5-flash"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
+WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
+WP_USER = (os.environ.get("WP_USER") or "").strip()
+WP_APP_PASSWORD = (os.environ.get("WP_APP_PASSWORD") or "").strip()
+WP_AUTH = (WP_USER, WP_APP_PASSWORD) if (WP_USER and WP_APP_PASSWORD) else None
+
 BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 BSKY_HANDLE = (os.environ.get("BSKY_HANDLE") or "").strip().lstrip("@")
@@ -72,24 +77,68 @@ def desar_registre(registre):
         json.dump(dades_netes, f, ensure_ascii=False, indent=2)
 
 
+def peticio_wp_get(ruta, params=None):
+    headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept": "application/json",
+    }
+    endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
+    ultim_error = None
+
+    for endpoint in endpoints:
+        for intent in range(3):
+            try:
+                r = requests.get(
+                    endpoint,
+                    headers=headers,
+                    params=params,
+                    auth=WP_AUTH,
+                    timeout=25
+                )
+                if r.status_code == 429:
+                    espera = int(r.headers.get("Retry-After", 15 * (intent + 1)))
+                    espera = min(max(espera, 10), 45)
+                    print(f"  Avís límit de peticions WP (429). Esperant {espera}s abans de reintentar...")
+                    time.sleep(espera)
+                    continue
+                r.raise_for_status()
+                return r.json()
+            except Exception as e:
+                ultim_error = e
+                time.sleep(3)
+    raise ultim_error
+
+
+def obtenir_url_imatge_wp(media_id):
+    if not media_id:
+        return ""
+    try:
+        media_obj = peticio_wp_get(f"/media/{int(media_id)}")
+        sizes = media_obj.get("media_details", {}).get("sizes", {})
+        if "large" in sizes:
+            return sizes["large"].get("source_url", "")
+        if "medium_large" in sizes:
+            return sizes["medium_large"].get("source_url", "")
+        return media_obj.get("source_url", "")
+    except Exception as e:
+        print(f"  Avís obtenint URL d'imatge {media_id}: {e}")
+        return ""
+
+
 def obtenir_posts_recents_wp():
     des_de_utc = (datetime.now(timezone.utc) - timedelta(hours=HORES_ENRERE_POSTS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    r = requests.get(
-        f"{WP_BASE_URL}/posts",
-        headers={"User-Agent": BROWSER_UA},
+    dades_posts = peticio_wp_get(
+        "/posts",
         params={
             "status": "publish",
-            "per_page": 15,
+            "per_page": 10,
             "after": des_de_utc,
             "orderby": "date",
             "order": "asc",
-            "_embed": 1,
-        },
-        timeout=20
+        }
     )
-    r.raise_for_status()
     posts = []
-    for p in r.json():
+    for p in dades_posts:
         post_id = p.get("id")
         link = (p.get("link") or "").strip()
         titol = normalitzar_toponim_palma(
@@ -104,26 +153,14 @@ def obtenir_posts_recents_wp():
         if not resum:
             resum = cos_net[:220]
 
-        img_url = ""
-        embedded = p.get("_embedded", {})
-        media_list = embedded.get("wp:featuredmedia", [])
-        if media_list and isinstance(media_list, list):
-            media_obj = media_list[0]
-            sizes = media_obj.get("media_details", {}).get("sizes", {})
-            if "large" in sizes:
-                img_url = sizes["large"].get("source_url", "")
-            elif "medium_large" in sizes:
-                img_url = sizes["medium_large"].get("source_url", "")
-            if not img_url:
-                img_url = media_obj.get("source_url", "")
-
         posts.append({
             "id": post_id,
             "link": link,
             "titol": titol,
             "resum": resum[:260],
             "cos": cos_net[:1800],
-            "img_url": img_url,
+            "featured_media": p.get("featured_media") or 0,
+            "img_url": "",
         })
     return posts
 
@@ -319,6 +356,9 @@ def executar_difusio():
             break
         print(f"\nPreparant difusió per a: [{post['id']}] {post['titol']}")
         try:
+            if post["featured_media"]:
+                post["img_url"] = obtenir_url_imatge_wp(post["featured_media"])
+
             copies = redactar_copies_xarxes(post)
             if bsky_actiu and post["id"] not in publicats_bsky:
                 publicar_a_bsky(post, copies.get("text_bsky", post["titol"]), did_bsky, jwt_bsky)
