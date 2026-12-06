@@ -3,6 +3,7 @@ import re
 import io
 import json
 import time
+import hashlib
 import zipfile
 import imaplib
 import email
@@ -25,7 +26,7 @@ MAX_CORREUS_PER_EXECUCIO = 20
 IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 # --------------------
 
-MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-flash"]
+MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-flash", "gemini-2.5-flash"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
@@ -163,7 +164,15 @@ def validar_imatge(dades_bytes, nom_referencia=""):
             ext_map = {"JPEG": ("jpg", "image/jpeg"), "PNG": ("png", "image/png"), "WEBP": ("webp", "image/webp")}
             ext, mime = ext_map[format_img]
 
-        return {"bytes": dades_bytes, "ext": ext, "mime": mime, "ample": ample, "alt": alt}
+        digest = hashlib.md5(dades_bytes).hexdigest()
+        return {
+            "bytes": dades_bytes,
+            "ext": ext,
+            "mime": mime,
+            "ample": ample,
+            "alt": alt,
+            "hash": digest,
+        }
     except Exception:
         return None
 
@@ -426,10 +435,19 @@ def parsejar_correu(raw_bytes):
         if imgs_web and not imatges_candidates:
             imatges_candidates.extend(imgs_web)
 
-    imatges_candidates.sort(key=lambda x: x["ample"] * x["alt"], reverse=True)
-    millor_imatge = imatges_candidates[0] if imatges_candidates else None
-    if millor_imatge:
-        print(f"  [IMG SELECCIONADA] {millor_imatge['ample']}x{millor_imatge['alt']} px ({millor_imatge['mime']})")
+    # Deduplicar imatges idèntiques i prioritzar horitzontals grans per a la portada
+    uniques = []
+    vistos_hash = set()
+    for im in imatges_candidates:
+        if im["hash"] not in vistos_hash:
+            vistos_hash.add(im["hash"])
+            uniques.append(im)
+
+    uniques.sort(key=lambda x: (x["ample"] >= x["alt"], x["ample"] * x["alt"]), reverse=True)
+    imatges_finals = uniques[:2]
+
+    if imatges_finals:
+        print(f"  [IMG SELECCIONADES] {len(imatges_finals)} imatge(s) vàlida(es). Principal: {imatges_finals[0]['ample']}x{imatges_finals[0]['alt']} px")
     else:
         print("  [IMG] Cap imatge vàlida detectada en aquest correu.")
 
@@ -442,7 +460,7 @@ def parsejar_correu(raw_bytes):
         "adjunts_text": "\n\n".join(adjunts_text),
         "textos_web": "\n\n".join(textos_web),
         "enllacos": enllacos,
-        "millor_imatge": millor_imatge,
+        "imatges": imatges_finals,
         "pdfs_escanejats": pdfs_escanejats[:1],
     }
 
@@ -497,11 +515,11 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
 """
 
     contents = [material_base]
-    if correu["millor_imatge"]:
+    if correu["imatges"]:
         contents.append(
             types.Part.from_bytes(
-                data=correu["millor_imatge"]["bytes"],
-                mime_type=correu["millor_imatge"]["mime"]
+                data=correu["imatges"][0]["bytes"],
+                mime_type=correu["imatges"][0]["mime"]
             )
         )
     for pdf_bytes in correu["pdfs_escanejats"]:
@@ -528,14 +546,13 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
     return json.loads(texto)
 
 
-def pujar_imatge_wordpress(imatge_dict, titol_alt):
+def pujar_imatge_wordpress(imatge_dict, titol_alt, sufix=""):
     if not imatge_dict:
-        return None
-    slug_nom = re.sub(r"[^a-z0-9]+", "-", titol_alt.lower()).strip("-")[:50] or "premsa-uep"
-    nom_fitxer = f"{slug_nom}.{imatge_dict['ext']}"
+        return None, None
+    slug_nom = re.sub(r"[^a-z0-9]+", "-", titol_alt.lower()).strip("-")[:45] or "premsa-uep"
+    nom_fitxer = f"{slug_nom}{sufix}.{imatge_dict['ext']}"
     headers = {"User-Agent": BROWSER_UA}
 
-    # Provem primer pujada multipart estàndard i, si el tallafocs bloqueja /wp-json/, ruta alternativa ?rest_route=
     endpoints = [f"{WP_BASE_URL}/media", f"{WP_ALT_BASE_URL}/media"]
 
     for endpoint in endpoints:
@@ -556,15 +573,17 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt):
                 timeout=30
             )
             if r.status_code in (200, 201):
-                media_id = r.json().get("id")
+                dades_media = r.json()
+                media_id = dades_media.get("id")
+                source_url = dades_media.get("source_url", "")
                 print(f"  Imatge pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
-                return media_id
+                return media_id, source_url
             else:
                 print(f"  Avís pujant imatge a {endpoint} (HTTP {r.status_code})")
         except Exception as e:
             print(f"  Avís pujant imatge a {endpoint}: {e}")
 
-    return None
+    return None, None
 
 
 def obtenir_id_categoria_wp(slug):
@@ -625,13 +644,71 @@ def netejar_html(html):
     return str(soup)
 
 
-def crear_entrada_wordpress(article, imatge_dict):
+def inserir_segona_imatge_cos(html, url_imatge, titol_alt):
+    if not url_imatge:
+        return html
+    soup = BeautifulSoup(html, "html.parser")
+    figura = soup.new_tag("figure", attrs={"class": "wp-block-image size-large"})
+    img_tag = soup.new_tag("img", src=url_imatge, alt=titol_alt)
+    figura.append(img_tag)
+
+    h2_list = soup.find_all("h2")
+    if h2_list:
+        h2_list[-1].insert_before(figura)
+    else:
+        soup.append(figura)
+    return str(soup)
+
+
+def vincular_imatge_a_post(post_id, media_id):
+    headers = {"User-Agent": BROWSER_UA}
+    # 1) Vincular l'adjunt al post dins la Mediateca
+    try:
+        requests.post(
+            f"{WP_BASE_URL}/media/{media_id}",
+            headers=headers,
+            auth=WP_AUTH,
+            json={"post": post_id},
+            timeout=15
+        )
+    except Exception:
+        pass
+
+    # 2) Assegurar que featured_media queda gravat a l'entrada
+    for endpoint in (f"{WP_BASE_URL}/posts/{post_id}", f"{WP_ALT_BASE_URL}/posts/{post_id}"):
+        try:
+            r = requests.post(
+                endpoint,
+                headers=headers,
+                auth=WP_AUTH,
+                json={"featured_media": int(media_id)},
+                timeout=20
+            )
+            if r.status_code == 200 and r.json().get("featured_media") == int(media_id):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def crear_entrada_wordpress(article, imatges_correu):
     titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
     metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
     frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
     contingut = netejar_html(article.get("contingut_html") or "")
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
+
+    media_id_principal = None
+    if imatges_correu:
+        media_id_principal, _ = pujar_imatge_wordpress(imatges_correu[0], titol, sufix="-1")
+
+    if len(imatges_correu) > 1:
+        media_id_segona, url_segona = pujar_imatge_wordpress(imatges_correu[1], titol, sufix="-2")
+        if url_segona:
+            contingut = inserir_segona_imatge_cos(contingut, url_segona, titol)
+    else:
+        media_id_segona = None
 
     payload = {
         "title": titol,
@@ -646,9 +723,8 @@ def crear_entrada_wordpress(article, imatge_dict):
         },
     }
 
-    media_id = pujar_imatge_wordpress(imatge_dict, titol)
-    if media_id:
-        payload["featured_media"] = media_id
+    if media_id_principal:
+        payload["featured_media"] = int(media_id_principal)
 
     resp = requests.post(
         f"{WP_BASE_URL}/posts",
@@ -659,7 +735,29 @@ def crear_entrada_wordpress(article, imatge_dict):
     )
     resp.raise_for_status()
     dades = resp.json()
-    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {dades.get('id')} (Imatge: {media_id or 'Sense imatge'})")
+    post_id = dades.get("id")
+    featured_actual = dades.get("featured_media")
+
+    if media_id_principal:
+        if featured_actual != int(media_id_principal):
+            ok = vincular_imatge_a_post(post_id, media_id_principal)
+            print(f"  -> Forçant vinculació de portada (ID {media_id_principal}) al post {post_id}: {'OK' if ok else 'Revisar'}")
+        else:
+            vincular_imatge_a_post(post_id, media_id_principal)
+
+    if media_id_segona and post_id:
+        try:
+            requests.post(
+                f"{WP_BASE_URL}/media/{media_id_segona}",
+                headers={"User-Agent": BROWSER_UA},
+                auth=WP_AUTH,
+                json={"post": post_id},
+                timeout=15
+            )
+        except Exception:
+            pass
+
+    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {media_id_principal or 'Sense imatge'})")
     return f"{titol} — {metadesc}"
 
 
@@ -713,7 +811,7 @@ def executar_lector():
         try:
             resultat = processar_amb_gemini(correu, entrades_wp)
             if resultat.get("es_noticia_cultural_mallorca"):
-                resum_nova = crear_entrada_wordpress(resultat, correu["millor_imatge"])
+                resum_nova = crear_entrada_wordpress(resultat, correu["imatges"])
                 entrades_wp.insert(0, f"{correu['assumpte']} | {resum_nova}")
             else:
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
