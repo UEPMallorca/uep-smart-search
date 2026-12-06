@@ -3,6 +3,8 @@ import re
 import io
 import json
 import time
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timedelta, timezone
 import requests
 from bs4 import BeautifulSoup
@@ -16,13 +18,15 @@ MAX_POSTS_PER_TANDA = 2
 FITXER_REGISTRE_XARXES = "xarxes_publicades.json"
 MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-flash", "gemini-2.5-flash"]
 
-WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
-WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
-WP_USER = (os.environ.get("WP_USER") or "").strip()
-WP_APP_PASSWORD = (os.environ.get("WP_APP_PASSWORD") or "").strip()
-WP_AUTH = (WP_USER, WP_APP_PASSWORD) if (WP_USER and WP_APP_PASSWORD) else None
+SITE_URL = "https://uepmallorca.app"
+FEED_URL = f"{SITE_URL}/feed/"
+SITEMAP_URL = f"{SITE_URL}/post-sitemap.xml"
 
-BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ca,es;q=0.9,en;q=0.8",
+}
 
 BSKY_HANDLE = (os.environ.get("BSKY_HANDLE") or "").strip().lstrip("@")
 BSKY_APP_PASSWORD = (os.environ.get("BSKY_APP_PASSWORD") or "").strip()
@@ -51,7 +55,7 @@ def generar_amb_fallback(models, contents, config):
                 ultim_error = e
                 continue
             raise
-    raise ultim_error
+    raise ultim_error or RuntimeError("Cap model Gemini disponible.")
 
 
 def carregar_registre():
@@ -77,81 +81,73 @@ def desar_registre(registre):
         json.dump(dades_netes, f, ensure_ascii=False, indent=2)
 
 
-def peticio_wp_get(ruta, params=None):
-    headers = {
-        "User-Agent": BROWSER_UA,
-        "Accept": "application/json",
-    }
-    endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
+def descarregar_amb_reintents(url, max_intents=3):
     ultim_error = None
-
-    for endpoint in endpoints:
-        for intent in range(3):
-            try:
-                r = requests.get(
-                    endpoint,
-                    headers=headers,
-                    params=params,
-                    auth=WP_AUTH,
-                    timeout=25
-                )
-                if r.status_code == 429:
-                    espera = int(r.headers.get("Retry-After", 15 * (intent + 1)))
-                    espera = min(max(espera, 10), 45)
-                    print(f"  Avís límit de peticions WP (429). Esperant {espera}s abans de reintentar...")
-                    time.sleep(espera)
-                    continue
-                r.raise_for_status()
-                return r.json()
-            except Exception as e:
-                ultim_error = e
-                time.sleep(3)
-    raise ultim_error
+    for intent in range(max_intents):
+        try:
+            r = requests.get(url, headers=BROWSER_HEADERS, timeout=25)
+            if r.status_code == 429:
+                espera = min(max(int(r.headers.get("Retry-After", 15 * (intent + 1))), 10), 40)
+                print(f"  Avís límit temporal (429) a {url}. Esperant {espera}s...")
+                ultim_error = RuntimeError(f"HTTP 429 Too Many Requests a {url}")
+                time.sleep(espera)
+                continue
+            r.raise_for_status()
+            return r
+        except Exception as e:
+            ultim_error = e
+            time.sleep(3)
+    raise ultim_error or RuntimeError(f"No s'ha pogut accedir a {url}")
 
 
-def obtenir_url_imatge_wp(media_id):
-    if not media_id:
-        return ""
-    try:
-        media_obj = peticio_wp_get(f"/media/{int(media_id)}")
-        sizes = media_obj.get("media_details", {}).get("sizes", {})
-        if "large" in sizes:
-            return sizes["large"].get("source_url", "")
-        if "medium_large" in sizes:
-            return sizes["medium_large"].get("source_url", "")
-        return media_obj.get("source_url", "")
-    except Exception as e:
-        print(f"  Avís obtenint URL d'imatge {media_id}: {e}")
-        return ""
-
-
-def obtenir_posts_recents_wp():
-    des_de_utc = (datetime.now(timezone.utc) - timedelta(hours=HORES_ENRERE_POSTS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    dades_posts = peticio_wp_get(
-        "/posts",
-        params={
-            "status": "publish",
-            "per_page": 10,
-            "after": des_de_utc,
-            "orderby": "date",
-            "order": "asc",
-        }
-    )
+def obtenir_posts_des_de_feed():
+    r = descarregar_amb_reintents(FEED_URL)
+    root = ET.fromstring(r.content)
+    limit_temps = datetime.now(timezone.utc) - timedelta(hours=HORES_ENRERE_POSTS)
     posts = []
-    for p in dades_posts:
-        post_id = p.get("id")
-        link = (p.get("link") or "").strip()
-        titol = normalitzar_toponim_palma(
-            BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
-        )
+
+    for item in root.findall(".//item"):
+        link = (item.findtext("link") or "").strip()
+        if not link:
+            continue
+
+        pub_date_str = (item.findtext("pubDate") or "").strip()
+        if pub_date_str:
+            try:
+                data_pub = parsedate_to_datetime(pub_date_str)
+                if data_pub.tzinfo is None:
+                    data_pub = data_pub.replace(tzinfo=timezone.utc)
+                if data_pub < limit_temps:
+                    continue
+            except Exception:
+                pass
+
+        guid = (item.findtext("guid") or "").strip()
+        m_id = re.search(r"[?&]p=(\d+)", guid)
+        post_id = int(m_id.group(1)) if m_id else link
+
+        titol = normalitzar_toponim_palma((item.findtext("title") or "").strip())
+        desc_html = item.findtext("description") or ""
         resum = normalitzar_toponim_palma(
-            BeautifulSoup(p.get("excerpt", {}).get("rendered", ""), "html.parser").get_text(strip=True)
+            BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
         )
+
+        cos_html = ""
+        img_rss = ""
+        for elem in item:
+            if elem.tag.endswith("encoded"):
+                cos_html = elem.text or ""
+            elif elem.tag.endswith("content") and elem.attrib.get("url"):
+                img_rss = elem.attrib["url"].strip()
+            elif elem.tag == "enclosure" and elem.attrib.get("url"):
+                if (elem.attrib.get("type") or "").startswith("image/"):
+                    img_rss = elem.attrib["url"].strip()
+
         cos_net = normalitzar_toponim_palma(
-            BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text(" ", strip=True)
+            BeautifulSoup(cos_html or desc_html, "html.parser").get_text(" ", strip=True)
         )
         if not resum:
-            resum = cos_net[:220]
+            resum = cos_net[:240]
 
         posts.append({
             "id": post_id,
@@ -159,10 +155,92 @@ def obtenir_posts_recents_wp():
             "titol": titol,
             "resum": resum[:260],
             "cos": cos_net[:1800],
-            "featured_media": p.get("featured_media") or 0,
+            "img_url": img_rss,
+        })
+
+    posts.reverse()
+    return posts
+
+
+def obtenir_posts_des_de_sitemap():
+    r = descarregar_amb_reintents(SITEMAP_URL)
+    root = ET.fromstring(r.content)
+    limit_temps = datetime.now(timezone.utc) - timedelta(hours=HORES_ENRERE_POSTS)
+    urls_recents = []
+
+    for url_elem in root.findall(".//{*}url"):
+        loc = (url_elem.findtext("{*}loc") or "").strip()
+        lastmod = (url_elem.findtext("{*}lastmod") or "").strip()
+        if not loc or loc.rstrip("/") == SITE_URL:
+            continue
+        if lastmod:
+            try:
+                dt = datetime.fromisoformat(lastmod.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt < limit_temps:
+                    continue
+            except Exception:
+                pass
+        urls_recents.append(loc)
+
+    posts = []
+    for link in urls_recents[-6:]:
+        posts.append({
+            "id": link,
+            "link": link,
+            "titol": "",
+            "resum": "",
+            "cos": "",
             "img_url": "",
         })
     return posts
+
+
+def completar_dades_des_de_web(post):
+    if post["titol"] and post["img_url"] and post["cos"]:
+        return
+    try:
+        r = descarregar_amb_reintents(post["link"], max_intents=2)
+        soup = BeautifulSoup(r.text, "html.parser")
+
+        if not post["img_url"]:
+            og_img = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "twitter:image"})
+            if og_img and og_img.get("content"):
+                post["img_url"] = og_img["content"].strip()
+
+        if not post["titol"]:
+            og_title = soup.find("meta", property="og:title")
+            if og_title and og_title.get("content"):
+                post["titol"] = normalitzar_toponim_palma(og_title["content"].strip())
+            elif soup.find("h1"):
+                post["titol"] = normalitzar_toponim_palma(soup.find("h1").get_text(strip=True))
+
+        if not post["resum"]:
+            og_desc = soup.find("meta", property="og:description")
+            if og_desc and og_desc.get("content"):
+                post["resum"] = normalitzar_toponim_palma(og_desc["content"].strip())[:260]
+
+        if not post["cos"]:
+            article_tag = soup.find("article") or soup.find("main") or soup.body
+            if article_tag:
+                post["cos"] = normalitzar_toponim_palma(article_tag.get_text(" ", strip=True))[:1800]
+                if not post["resum"]:
+                    post["resum"] = post["cos"][:240]
+    except Exception as e:
+        print(f"  Avís llegint fitxa web {post['link']}: {e}")
+
+
+def obtenir_posts_recents():
+    try:
+        posts = obtenir_posts_des_de_feed()
+        print(f"Entrades recents llegides des del canal RSS ({FEED_URL}): {len(posts)}")
+        return posts
+    except Exception as e:
+        print(f"Avís accedint al canal RSS ({e}). Provant sitemap de Yoast...")
+        posts = obtenir_posts_des_de_sitemap()
+        print(f"Entrades recents llegides des del sitemap ({SITEMAP_URL}): {len(posts)}")
+        return posts
 
 
 def redactar_copies_xarxes(post):
@@ -214,9 +292,7 @@ def preparar_imatge_bsky(img_url):
     if not img_url:
         return None
     try:
-        r = requests.get(img_url, headers={"User-Agent": BROWSER_UA}, timeout=20)
-        if r.status_code != 200:
-            return None
+        r = descarregar_amb_reintents(img_url, max_intents=2)
         img = Image.open(io.BytesIO(r.content)).convert("RGB")
         if img.width > 1200:
             nou_alt = int(img.height * (1200 / float(img.width)))
@@ -338,12 +414,14 @@ def executar_difusio():
         return
 
     registre = carregar_registre()
-    publicats_bsky = set(registre["bsky"])
+    publicats_bsky = {str(x) for x in registre["bsky"]}
 
-    posts = obtenir_posts_recents_wp()
-    print(f"Entrades publicades a WordPress en les darreres {HORES_ENRERE_POSTS} hores: {len(posts)}")
+    posts = obtenir_posts_recents()
+    pendents = [
+        p for p in posts
+        if bsky_actiu and str(p["id"]) not in publicats_bsky and p["link"] not in publicats_bsky
+    ]
 
-    pendents = [p for p in posts if bsky_actiu and p["id"] not in publicats_bsky]
     if not pendents:
         print("No hi ha notícies noves pendents de difondre.")
         return
@@ -354,16 +432,18 @@ def executar_difusio():
     for post in pendents:
         if comptador >= MAX_POSTS_PER_TANDA:
             break
-        print(f"\nPreparant difusió per a: [{post['id']}] {post['titol']}")
         try:
-            if post["featured_media"]:
-                post["img_url"] = obtenir_url_imatge_wp(post["featured_media"])
+            completar_dades_des_de_web(post)
+            if not post["titol"]:
+                continue
 
+            print(f"\nPreparant difusió per a: [{post['id']}] {post['titol']}")
             copies = redactar_copies_xarxes(post)
-            if bsky_actiu and post["id"] not in publicats_bsky:
+
+            if bsky_actiu and str(post["id"]) not in publicats_bsky:
                 publicar_a_bsky(post, copies.get("text_bsky", post["titol"]), did_bsky, jwt_bsky)
                 registre["bsky"].append(post["id"])
-                publicats_bsky.add(post["id"])
+                publicats_bsky.add(str(post["id"]))
 
             comptador += 1
             time.sleep(3)
