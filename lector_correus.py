@@ -22,6 +22,7 @@ ESTAT_PUBLICACIO = "draft"  # Canvia a "publish" quan validis la prova
 DIES_ENRERE_CORREUS = 2
 FITXER_REGISTRE = "correus_processats.json"
 MAX_CORREUS_PER_EXECUCIO = 20
+IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 # --------------------
 
 MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash"]
@@ -49,7 +50,7 @@ PARAULES_ENLLAC_IGNORAR = (
 PARAULES_IMATGE_IGNORAR = (
     "logo", "icon", "icono", "facebook", "instagram", "twitter", "youtube",
     "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
-    "footer", "header", "capcalera", "cabecera", "pie", "peu"
+    "footer", "header", "capcalera", "cabecera", "pie", "peu", "escudo", "escut"
 )
 
 
@@ -133,7 +134,7 @@ def obtenir_entrades_recents_wp():
 
 
 def validar_imatge(dades_bytes, nom_referencia=""):
-    if not dades_bytes or len(dades_bytes) < 15 * 1024:
+    if not dades_bytes or len(dades_bytes) < 12 * 1024:
         return None
     nom_low = (nom_referencia or "").lower()
     if any(p in nom_low for p in PARAULES_IMATGE_IGNORAR):
@@ -141,15 +142,13 @@ def validar_imatge(dades_bytes, nom_referencia=""):
     try:
         img = Image.open(io.BytesIO(dades_bytes))
         ample, alt = img.size
-        if ample < 350 or alt < 250:
+        if ample < 320 or alt < 220:
             return None
-        # Descartar bàners horitzontals estrets de signatura/capçalera o tires verticals
         ratio = ample / float(alt)
-        if ratio > 3.2 or ratio < 0.30:
+        if ratio > 3.5 or ratio < 0.28:
             return None
 
         format_img = (img.format or "").upper()
-        # Convertir CMYK o formats exòtics (MPO, etc.) a JPEG RGB estàndard per a WordPress
         if img.mode not in ("RGB", "RGBA") or format_img not in ("JPEG", "PNG", "WEBP"):
             buf = io.BytesIO()
             img.convert("RGB").save(buf, format="JPEG", quality=88)
@@ -162,6 +161,33 @@ def validar_imatge(dades_bytes, nom_referencia=""):
         return {"bytes": dades_bytes, "ext": ext, "mime": mime, "ample": ample, "alt": alt}
     except Exception:
         return None
+
+
+def _url_imatge_de_tag(img_tag, base_url=""):
+    for attr in ("data-src", "data-lazy-src", "data-original", "data-full-url", "src"):
+        val = (img_tag.get(attr) or "").strip()
+        if val and not val.startswith("data:"):
+            return urljoin(base_url, val) if base_url else val
+    srcset = (img_tag.get("srcset") or img_tag.get("data-srcset") or "").strip()
+    if srcset:
+        parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
+        if parts:
+            ultima = parts[-1]
+            if not ultima.startswith("data:"):
+                return urljoin(base_url, ultima) if base_url else ultima
+    return ""
+
+
+def _descarregar_imatge_url(url, headers):
+    if not url or not url.startswith(("http://", "https://")):
+        return None
+    try:
+        r = requests.get(url, headers=headers, timeout=12)
+        if r.status_code == 200:
+            return validar_imatge(r.content, url)
+    except Exception:
+        pass
+    return None
 
 
 def extreure_pdf_i_imatges(dades_bytes):
@@ -222,23 +248,28 @@ def extreure_imatges_html(html_body):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     }
-    urls_vistes = set()
-    for img_tag in soup.find_all("img", src=True):
-        src = img_tag["src"].strip()
-        if not src.startswith(("http://", "https://")) or src in urls_vistes:
-            continue
-        urls_vistes.add(src)
+    urls_candidates = []
+
+    for img_tag in soup.find_all("img"):
+        u = _url_imatge_de_tag(img_tag)
         alt_text = img_tag.get("alt", "")
-        if any(p in f"{src} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
+        if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
+            urls_candidates.append(u)
+
+    for a_tag in soup.find_all("a", href=True):
+        href = a_tag["href"].strip()
+        if href.lower().split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
+            urls_candidates.append(href)
+
+    vistes = set()
+    for u in urls_candidates:
+        if u in vistes:
             continue
-        try:
-            r = requests.get(src, headers=headers, timeout=12)
-            if r.status_code == 200:
-                img_ok = validar_imatge(r.content, src)
-                if img_ok:
-                    imatges.append(img_ok)
-        except Exception:
-            pass
+        vistes.add(u)
+        img_ok = _descarregar_imatge_url(u, headers)
+        if img_ok:
+            print(f"  [IMG HTML] Trobada: {u[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
+            imatges.append(img_ok)
         if len(imatges) >= 3:
             break
     return imatges
@@ -267,7 +298,7 @@ def extreure_enllacos_utils(html_body, text_body):
             continue
         if any(par in low for par in PARAULES_ENLLAC_IGNORAR):
             continue
-        if low.endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".css", ".js")):
+        if low.split("?")[0].endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".css", ".js")):
             continue
         vistes.add(u_clean)
         netes.append(u_clean)
@@ -285,38 +316,39 @@ def llegir_enllac_nota_premsa(url):
         soup = BeautifulSoup(r.text, "html.parser")
         imatges_web = []
 
-        # 1) og:image
-        og_img = soup.find("meta", property="og:image")
-        if og_img and og_img.get("content"):
-            img_url = urljoin(url, og_img["content"].strip())
-            try:
-                r_img = requests.get(img_url, headers=headers, timeout=12)
-                if r_img.status_code == 200:
-                    img_ok = validar_imatge(r_img.content, img_url)
-                    if img_ok:
-                        imatges_web.append(img_ok)
-            except Exception:
-                pass
+        # 1) og:image / twitter:image
+        for prop in (("property", "og:image"), ("name", "twitter:image")):
+            meta_img = soup.find("meta", attrs={prop[0]: prop[1]})
+            if meta_img and meta_img.get("content"):
+                img_url = urljoin(url, meta_img["content"].strip())
+                img_ok = _descarregar_imatge_url(img_url, headers)
+                if img_ok:
+                    print(f"  [IMG WEB meta] Trobada: {img_url[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
+                    imatges_web.append(img_ok)
+                    break
 
         for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
             tag.decompose()
         contenidor = soup.find("main") or soup.find("article") or soup.body or soup
 
-        # 2) Imatges dins el cos de la notícia web si no n'hi havia a og:image
+        # 2) Enllaços directes de descàrrega de foto de premsa (<a href="...jpg">) o <img> amb data-src/src
         if not imatges_web:
-            for img_tag in contenidor.find_all("img", src=True)[:5]:
-                img_url = urljoin(url, img_tag["src"].strip())
-                if not img_url.startswith(("http://", "https://")):
-                    continue
-                try:
-                    r_img = requests.get(img_url, headers=headers, timeout=10)
-                    if r_img.status_code == 200:
-                        img_ok = validar_imatge(r_img.content, img_url)
-                        if img_ok:
-                            imatges_web.append(img_ok)
-                            break
-                except Exception:
-                    pass
+            candidates_web = []
+            for a_tag in contenidor.find_all("a", href=True):
+                href = urljoin(url, a_tag["href"].strip())
+                if href.lower().split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    candidates_web.append(href)
+            for img_tag in contenidor.find_all("img"):
+                u = _url_imatge_de_tag(img_tag, base_url=url)
+                if u:
+                    candidates_web.append(u)
+
+            for u in candidates_web[:8]:
+                img_ok = _descarregar_imatge_url(u, headers)
+                if img_ok:
+                    print(f"  [IMG WEB cos] Trobada: {u[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
+                    imatges_web.append(img_ok)
+                    break
 
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
@@ -370,9 +402,11 @@ def parsejar_correu(raw_bytes):
             imatges_candidates.extend(imgs_doc)
             if txt_doc.strip():
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:9000]}")
-        elif content_type.startswith("image/") or filename_low.endswith((".jpg", ".jpeg", ".png", ".webp")):
+        else:
+            # Comprovar qualsevol altre adjunt o part inline per si és una imatge (inclòs octet-stream o cid:)
             img_ok = validar_imatge(payload, filename)
             if img_ok:
+                print(f"  [IMG ADJUNT] Trobada: '{filename or content_type}' ({img_ok['ample']}x{img_ok['alt']} px)")
                 imatges_candidates.append(img_ok)
 
     cos_text = "\n".join(text_pla).strip()
@@ -381,7 +415,6 @@ def parsejar_correu(raw_bytes):
         soup = BeautifulSoup(cos_html, "html.parser")
         cos_text = soup.get_text(separator="\n", strip=True)
 
-    # Cercar imatges enllaçades dins l'HTML del correu si no n'hi havia d'adjuntes
     if not imatges_candidates and cos_html:
         imatges_candidates.extend(extreure_imatges_html(cos_html))
 
@@ -398,9 +431,9 @@ def parsejar_correu(raw_bytes):
     imatges_candidates.sort(key=lambda x: x["ample"] * x["alt"], reverse=True)
     millor_imatge = imatges_candidates[0] if imatges_candidates else None
     if millor_imatge:
-        print(f"  Imatge vàlida detectada: {millor_imatge['ample']}x{millor_imatge['alt']} px ({millor_imatge['mime']})")
+        print(f"  [IMG SELECCIONADA] {millor_imatge['ample']}x{millor_imatge['alt']} px ({millor_imatge['mime']})")
     else:
-        print("  Cap imatge vàlida detectada en aquest correu (es publicarà neta sense imatge).")
+        print("  [IMG] Cap imatge vàlida detectada en aquest correu.")
 
     return {
         "message_id": message_id,
@@ -620,11 +653,11 @@ def crear_entrada_wordpress(article, imatge_dict):
 
 def executar_lector():
     ids_processats = carregar_registre_processats()
-    set_ids = set(ids_processats)
+    set_ids = set() if IGNORAR_REGISTRE else set(ids_processats)
     entrades_wp = obtenir_entrades_recents_wp()
 
     data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
-    print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de}...")
+    print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de} (ignorar_registre={IGNORAR_REGISTRE})...")
 
     mail = imaplib.IMAP4_SSL(IMAP_HOST, 993)
     mail.login(IMAP_USER, IMAP_PASSWORD)
@@ -673,7 +706,8 @@ def executar_lector():
             else:
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
 
-            ids_processats.append(msg_id)
+            if msg_id not in ids_processats:
+                ids_processats.append(msg_id)
             set_ids.add(msg_id)
             comptador_nous += 1
             time.sleep(2)
