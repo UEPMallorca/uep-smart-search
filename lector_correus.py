@@ -5,8 +5,9 @@ import json
 import time
 import imaplib
 import email
+from difflib import SequenceMatcher
 from email.header import decode_header
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 from datetime import datetime, timedelta
 import requests
 from bs4 import BeautifulSoup
@@ -17,7 +18,7 @@ from google import genai
 from google.genai import types
 
 # --- CONFIGURACIÓ ---
-ESTAT_PUBLICACIO = "draft"  # Canvia a "publish" quan validis la primera prova
+ESTAT_PUBLICACIO = "draft"  # Canvia a "publish" quan validis la prova
 DIES_ENRERE_CORREUS = 2
 FITXER_REGISTRE = "correus_processats.json"
 MAX_CORREUS_PER_EXECUCIO = 8
@@ -52,6 +53,38 @@ def normalitzar_toponim_palma(text):
     return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
 
 
+def normalitzar_assumpte(assumpte):
+    if not assumpte:
+        return ""
+    s = assumpte.lower().strip()
+    s = re.sub(r"^(re|fwd|fw|rv|enc|nota de prensa|nota de premsa|np)\s*:\s*", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[^a-z0-9àèéíòóúüçñ\s]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def calcular_empremta(correu):
+    base = f"{correu.get('assumpte', '')} {correu.get('cos_text', '')[:300]} {correu.get('adjunts_text', '')[:300]}"
+    base = re.sub(r"\s+", " ", base.lower()).strip()
+    return base[:400]
+
+
+def es_correu_duplicat(assumpte_norm, empremta, registre):
+    if assumpte_norm and len(assumpte_norm) >= 12:
+        if assumpte_norm in registre["assumptes"]:
+            return True
+        for prev_ass in registre["assumptes"]:
+            if len(prev_ass) >= 12 and SequenceMatcher(None, assumpte_norm, prev_ass).ratio() >= 0.85:
+                return True
+
+    if empremta and len(empremta) >= 60:
+        for prev_emp in registre["empremtes"]:
+            if len(prev_emp) >= 60 and SequenceMatcher(None, empremta, prev_emp).ratio() >= 0.80:
+                return True
+
+    return False
+
+
 def generar_amb_fallback(models, contents, config):
     ultim_error = None
     for model_name in models:
@@ -84,40 +117,53 @@ def decodificar_capcalera(valor):
 
 
 def carregar_registre_processats():
+    registre = {"ids": [], "assumptes": [], "empremtes": []}
     if os.path.exists(FITXER_REGISTRE):
         try:
             with open(FITXER_REGISTRE, "r", encoding="utf-8") as f:
                 dades = json.load(f)
                 if isinstance(dades, list):
-                    return dades
+                    registre["ids"] = dades
+                elif isinstance(dades, dict):
+                    registre["ids"] = dades.get("ids", [])
+                    registre["assumptes"] = dades.get("assumptes", [])
+                    registre["empremtes"] = dades.get("empremtes", [])
         except Exception:
             pass
-    return []
+    return registre
 
 
-def desar_registre_processats(llista_ids):
+def desar_registre_processats(registre):
+    dades_netes = {
+        "ids": registre["ids"][-500:],
+        "assumptes": registre["assumptes"][-300:],
+        "empremtes": registre["empremtes"][-300:],
+    }
     with open(FITXER_REGISTRE, "w", encoding="utf-8") as f:
-        json.dump(llista_ids[-500:], f, ensure_ascii=False, indent=2)
+        json.dump(dades_netes, f, ensure_ascii=False, indent=2)
 
 
-def obtenir_titols_recents_wp():
-    titols = []
+def obtenir_entrades_recents_wp():
+    entrades = []
     try:
         for estat in ("publish", "draft"):
             r = requests.get(
                 f"{WP_BASE_URL}/posts",
-                params={"per_page": 30, "status": estat},
+                params={"per_page": 40, "status": estat},
                 auth=WP_AUTH,
                 timeout=15
             )
             if r.status_code == 200:
                 for p in r.json():
                     t = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
+                    exc = BeautifulSoup(p.get("excerpt", {}).get("rendered", ""), "html.parser").get_text(strip=True)
+                    if not exc:
+                        exc = BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text(strip=True)[:220]
                     if t:
-                        titols.append(t)
+                        entrades.append(f"{t} — {exc[:180]}")
     except Exception as e:
         print(f"Avís obtenint entrades recents de WP: {e}")
-    return titols
+    return entrades
 
 
 def extreure_text_pdf(dades_bytes):
@@ -143,9 +189,9 @@ def extreure_text_docx(dades_bytes):
                 blocs.append(p.text.strip())
         for table in doc.tables:
             for row in table.rows:
-                cel·les = [c.text.strip() for c in row.cells if c.text.strip()]
-                if cel·les:
-                    blocs.append(" | ".join(cel·les))
+                celles = [c.text.strip() for c in row.cells if c.text.strip()]
+                if celles:
+                    blocs.append(" | ".join(celles))
         return "\n".join(blocs)
     except Exception as e:
         print(f"Avís llegint DOCX: {e}")
@@ -210,7 +256,6 @@ def llegir_enllac_nota_premsa(url):
             return "", None
         soup = BeautifulSoup(r.text, "html.parser")
 
-        # Cercar possible foto principal de premsa a la web (og:image)
         img_valida = None
         og_img = soup.find("meta", property="og:image")
         if og_img and og_img.get("content"):
@@ -296,7 +341,6 @@ def parsejar_correu(raw_bytes):
         if img_web and not imatges_candidates:
             imatges_candidates.append(img_web)
 
-    # Ordenar imatges candidates per resolució (més gran primer)
     imatges_candidates.sort(key=lambda x: x["ample"] * x["alt"], reverse=True)
     millor_imatge = imatges_candidates[0] if imatges_candidates else None
 
@@ -314,7 +358,7 @@ def parsejar_correu(raw_bytes):
     }
 
 
-def processar_amb_gemini(correu, titols_existents_wp):
+def processar_amb_gemini(correu, entrades_existents_wp):
     material_base = (
         f"REMITENT: {correu['remitent']}\n"
         f"ASSUMPTE: {correu['assumpte']}\n"
@@ -324,29 +368,29 @@ def processar_amb_gemini(correu, titols_existents_wp):
         f"{correu['textos_web']}"
     ).strip()
 
-    titols_wp_str = "\n".join(f"- {t}" for t in titols_existents_wp[:30])
+    entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:50])
 
     prompt_sistema = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
 
-TASCA 1 — FILTRATGE I CONTROL DE DUPLICATS:
+TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
 Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, enllaços o cartells).
 Descarta'l (`"es_noticia_cultural_mallorca": false`) si es compleix qualsevol d'aquestes condicions:
 - És spam, publicitat comercial, factures, butlletins automàtics sense notícia o correus personals/administratius.
 - Tracta de política partidista, successos, esports, economia o notícies que NO són de cultura (arts escèniques, música, literatura, arts visuals, cinema, patrimoni, fires culturals o convocatòries artístiques).
 - L'activitat té lloc fora de Mallorca (Eivissa, Menorca, Formentera, península o estranger), llevat de convocatòries d'àmbit balear obertes a creadors de Mallorca.
-- És un esdeveniment ja passat o una notícia que ja apareix publicada/en esborrany en aquest llistat recent d'UEP! Mallorca:
-{titols_wp_str}
+- És un esdeveniment ja passat o tracta del MATEIX acte, espectacle, llibre, exposició o nota de premsa que ja figura publicat o en esborrany en aquest llistat recent d'UEP! Mallorca (compara el tema, els protagonistes, l'espai i la data, encara que el titular o l'assumpte canviïn lleugerament):
+{entrades_wp_str}
 
 TASCA 2 — REDACCIÓ PERIODÍSTICA EN CATALÀ (REGLES UEP! MALLORCA):
-Si el correu SÍ és una notícia cultural vàlida de Mallorca (`"es_noticia_cultural_mallorca": true`), redacta la notícia en català a partir, EXCLUSIVAMENT, del material proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari:
+Si el correu SÍ és una notícia cultural vàlida i NO duplicada de Mallorca (`"es_noticia_cultural_mallorca": true`), redacta la notícia en català a partir, EXCLUSIVAMENT, del material proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari:
 - Piràmide invertida i 5W al primer paràgraf (Qui, Què, Quan, On, Per què).
 - Humanitza el text perquè la lectura sigui natural i fluida. Frases curtes, dinàmiques, amb vocabulari precís i ric, sense adjectius valoratius ni llenguatge institucional/administratiu. No utilitzis la primera persona ni emetis judicis personals.
 - Base estricta: Extreu la màxima informació rellevant del text/adjunts/enllaç per crear un article complet, però NO inventis fets, NO facis suposicions i NO afegeixis dades (com preus o horaris) que no figurin al material original.
 - Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions i títols d'obres sense traduir-los ni adaptar-los.
 - Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a persones clau, municipis o espais culturals de Mallorca i dates rellevants.
 - Densitat de paraula clau: Defineix una "frase_clau" de 2 a 4 paraules i assegura't que apareix de forma natural al "titol", al primer paràgraf (<p>), unes 2 vegades més al llarg del cos i dins de la "metadescripcio".
-- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda (dates, hores, ubicació, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si NO és un esdeveniment amb dades d'agenda, omet aquesta secció.
+- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda (dates, hores, ubicació, preus), extreu-la i col·loca-la al final en format de lista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si NO és un esdeveniment amb dades d'agenda, omet aquesta secció.
 - Sense blocs interns: NO afegeixis propostes de titulars, ni línia <hr>, ni posts per a xarxes socials dins del cos de l'article.
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 
@@ -511,13 +555,13 @@ def crear_entrada_wordpress(article, imatge_dict):
     resp.raise_for_status()
     dades = resp.json()
     print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {dades.get('id')} (Imatge: {media_id or 'Sense imatge'})")
-    return titol
+    return f"{titol} — {metadesc}"
 
 
 def executar_lector():
-    processats = carregar_registre_processats()
-    set_processats = set(processats)
-    titols_wp = obtenir_titols_recents_wp()
+    registre = carregar_registre_processats()
+    set_ids = set(registre["ids"])
+    entrades_wp = obtenir_entrades_recents_wp()
 
     data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
     print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de}...")
@@ -547,11 +591,18 @@ def executar_lector():
         msg_hdr = email.message_from_bytes(raw_hdr)
         msg_id = (msg_hdr.get("Message-ID") or f"uid-{num.decode()}").strip()
 
-        if msg_id in set_processats:
+        if msg_id in set_ids:
             continue
 
         assumpte_prev = decodificar_capcalera(msg_hdr.get("Subject"))
+        assumpte_norm = normalitzar_assumpte(assumpte_prev)
         print(f"\nAnalitzant nou correu: {assumpte_prev}")
+
+        if es_correu_duplicat(assumpte_norm, "", registre):
+            print("  -> Descartat per duplicat d'assumpte (ja processat anteriorment).")
+            registre["ids"].append(msg_id)
+            set_ids.add(msg_id)
+            continue
 
         _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
         if not msg_data or not msg_data[0]:
@@ -561,25 +612,22 @@ def executar_lector():
         if not correu["message_id"]:
             correu["message_id"] = msg_id
 
+        empremta = calcular_empremta(correu)
+        if es_correu_duplicat(assumpte_norm, empremta, registre):
+            print("  -> Descartat per duplicat de contingut (ja processat anteriorment).")
+            registre["ids"].append(msg_id)
+            set_ids.add(msg_id)
+            if assumpte_norm:
+                registre["assumptes"].append(assumpte_norm)
+            continue
+
         try:
-            resultat = processar_amb_gemini(correu, titols_wp)
+            resultat = processar_amb_gemini(correu, entrades_wp)
             if resultat.get("es_noticia_cultural_mallorca"):
-                nou_titol = crear_entrada_wordpress(resultat, correu["millor_imatge"])
-                titols_wp.append(nou_titol)
+                resum_nova = crear_entrada_wordpress(resultat, correu["millor_imatge"])
+                entrades_wp.insert(0, f"{correu['assumpte']} | {resum_nova}")
             else:
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
 
-            processats.append(msg_id)
-            set_processats.add(msg_id)
-            comptador_nous += 1
-            time.sleep(2)
-        except Exception as e:
-            print(f"  Error processant correu '{assumpte_prev}': {e}")
-
-    mail.logout()
-    desar_registre_processats(processats)
-    print(f"\nRevisió completada. Correus nous processats en aquesta tanda: {comptador_nous}")
-
-
-if __name__ == "__main__":
-    executar_lector()
+            registre["ids"].append(msg_id)
+            set
