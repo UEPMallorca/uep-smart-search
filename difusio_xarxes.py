@@ -4,6 +4,7 @@ import io
 import json
 import time
 import xml.etree.ElementTree as ET
+from urllib.parse import urljoin
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timedelta, timezone
 import requests
@@ -24,12 +25,16 @@ SITEMAP_URL = f"{SITE_URL}/post-sitemap.xml"
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "ca,es;q=0.9,en;q=0.8",
+    "Referer": f"{SITE_URL}/",
 }
 
 BSKY_HANDLE = (os.environ.get("BSKY_HANDLE") or "").strip().lstrip("@")
 BSKY_APP_PASSWORD = (os.environ.get("BSKY_APP_PASSWORD") or "").strip()
+
+FB_PAGE_ID = (os.environ.get("FB_PAGE_ID") or "").strip()
+FB_PAGE_TOKEN = (os.environ.get("FB_PAGE_TOKEN") or "").strip()
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
@@ -38,6 +43,18 @@ def normalitzar_toponim_palma(text):
     if not text:
         return text
     return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
+
+
+def netejar_peu_yoast(text):
+    if not text:
+        return ""
+    text = re.sub(
+        r"\s*(?:La entrada|L'entrada)\s+.*?\s+(?:se publicó primero en|es va publicar primer a)\s+UEP!\s*Mallorca\.?\s*$",
+        "",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def generar_amb_fallback(models, contents, config):
@@ -128,23 +145,27 @@ def obtenir_posts_des_de_feed():
 
         titol = normalitzar_toponim_palma((item.findtext("title") or "").strip())
         desc_html = item.findtext("description") or ""
-        resum = normalitzar_toponim_palma(
-            BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
+        resum = netejar_peu_yoast(
+            normalitzar_toponim_palma(
+                BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
+            )
         )
 
         cos_html = ""
-        img_rss = ""
+        img_candidates = []
         for elem in item:
             if elem.tag.endswith("encoded"):
                 cos_html = elem.text or ""
             elif elem.tag.endswith("content") and elem.attrib.get("url"):
-                img_rss = elem.attrib["url"].strip()
+                img_candidates.append(elem.attrib["url"].strip())
             elif elem.tag == "enclosure" and elem.attrib.get("url"):
                 if (elem.attrib.get("type") or "").startswith("image/"):
-                    img_rss = elem.attrib["url"].strip()
+                    img_candidates.append(elem.attrib["url"].strip())
 
-        cos_net = normalitzar_toponim_palma(
-            BeautifulSoup(cos_html or desc_html, "html.parser").get_text(" ", strip=True)
+        cos_net = netejar_peu_yoast(
+            normalitzar_toponim_palma(
+                BeautifulSoup(cos_html or desc_html, "html.parser").get_text(" ", strip=True)
+            )
         )
         if not resum:
             resum = cos_net[:240]
@@ -155,7 +176,7 @@ def obtenir_posts_des_de_feed():
             "titol": titol,
             "resum": resum[:260],
             "cos": cos_net[:1800],
-            "img_url": img_rss,
+            "img_candidates": img_candidates,
         })
 
     posts.reverse()
@@ -192,22 +213,40 @@ def obtenir_posts_des_de_sitemap():
             "titol": "",
             "resum": "",
             "cos": "",
-            "img_url": "",
+            "img_candidates": [],
         })
     return posts
 
 
 def completar_dades_des_de_web(post):
-    if post["titol"] and post["img_url"] and post["cos"]:
+    if post["titol"] and post["img_candidates"] and post["cos"]:
         return
     try:
-        r = descarregar_amb_reintents(post["link"], max_intents=2)
+        r = descarregar_amb_reintents(post["link"], max_intents=3)
         soup = BeautifulSoup(r.text, "html.parser")
 
-        if not post["img_url"]:
-            og_img = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "twitter:image"})
-            if og_img and og_img.get("content"):
-                post["img_url"] = og_img["content"].strip()
+        candidates = list(post["img_candidates"])
+        for prop in (("property", "og:image"), ("name", "twitter:image"), ("property", "og:image:secure_url")):
+            tag = soup.find("meta", attrs={prop[0]: prop[1]})
+            if tag and tag.get("content"):
+                u = urljoin(post["link"], tag["content"].strip())
+                if u not in candidates:
+                    candidates.append(u)
+
+        article_tag = soup.find("article") or soup.find("main") or soup.body
+        if article_tag:
+            for img_tag in article_tag.find_all("img"):
+                src = (img_tag.get("data-src") or img_tag.get("data-lazy-src") or img_tag.get("src") or "").strip()
+                if not src or src.startswith("data:"):
+                    continue
+                u = urljoin(post["link"], src)
+                low = u.lower()
+                if any(bad in low for bad in ("logo", "icon", "avatar", "gravatar", "emoji", "pixel")):
+                    continue
+                if u not in candidates:
+                    candidates.append(u)
+
+        post["img_candidates"] = candidates
 
         if not post["titol"]:
             og_title = soup.find("meta", property="og:title")
@@ -219,14 +258,12 @@ def completar_dades_des_de_web(post):
         if not post["resum"]:
             og_desc = soup.find("meta", property="og:description")
             if og_desc and og_desc.get("content"):
-                post["resum"] = normalitzar_toponim_palma(og_desc["content"].strip())[:260]
+                post["resum"] = netejar_peu_yoast(normalitzar_toponim_palma(og_desc["content"].strip()))[:260]
 
-        if not post["cos"]:
-            article_tag = soup.find("article") or soup.find("main") or soup.body
-            if article_tag:
-                post["cos"] = normalitzar_toponim_palma(article_tag.get_text(" ", strip=True))[:1800]
-                if not post["resum"]:
-                    post["resum"] = post["cos"][:240]
+        if not post["cos"] and article_tag:
+            post["cos"] = netejar_peu_yoast(normalitzar_toponim_palma(article_tag.get_text(" ", strip=True)))[:1800]
+            if not post["resum"]:
+                post["resum"] = post["cos"][:240]
     except Exception as e:
         print(f"  Avís llegint fitxa web {post['link']}: {e}")
 
@@ -251,7 +288,7 @@ Redacta un text en català per compartir aquesta notícia publicada al diari.
 REGLES ESTRICTES:
 - Idioma: Català correcte i natural, to periodístic proper i directe, sense adjectius buits ni sensacionalisme.
 - Toponímia: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca").
-- Prohibicions absolutes: NO escriguis mai fórmules com "Llegeix més", "Descobreix-ne més", "Més informació", "Fes clic", "A l'enllaç" ni posis la URL dins del text (l'enllaç ja va integrat a la targeta visual).
+- Prohibicions absolutes: NO escriguis mai fórmules com "Llegeix més", "Descobreix-ne més", "Més informació", "Fes clic", "A l'enllaç", "La entrada..." ni posis la URL dins del text (l'enllaç ja va integrat a la targeta visual).
 - Llargada per a Bluesky ("text_bsky"): Màxim 230 caràcters en total (incloent espais i 2 o 3 hashtags curts al final com #CulturaMallorca #Palma #Teatre #Música #Literatura #Cinema).
 - Llargada per a Threads ("text_threads"): Màxim 240 caràcters amb 2 hashtags rellevants.
 - Llargada per a Facebook ("text_facebook"): Entre 220 i 380 caràcters, explicant el què, qui, on i quan de manera atractiva, amb 3 hashtags al final.
@@ -284,28 +321,31 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid:
     dades = json.loads(txt)
     for k in ("text_bsky", "text_threads", "text_facebook"):
         if k in dades:
-            dades[k] = normalitzar_toponim_palma(dades[k]).strip()
+            dades[k] = netejar_peu_yoast(normalitzar_toponim_palma(dades[k])).strip()
     return dades
 
 
-def preparar_imatge_bsky(img_url):
-    if not img_url:
-        return None
-    try:
-        r = descarregar_amb_reintents(img_url, max_intents=2)
-        img = Image.open(io.BytesIO(r.content)).convert("RGB")
-        if img.width > 1200:
-            nou_alt = int(img.height * (1200 / float(img.width)))
-            img = img.resize((1200, nou_alt), Image.Resampling.LANCZOS)
+def preparar_imatge_bsky(img_candidates):
+    for img_url in img_candidates[:5]:
+        if not img_url:
+            continue
+        try:
+            r = descarregar_amb_reintents(img_url, max_intents=2)
+            img = Image.open(io.BytesIO(r.content)).convert("RGB")
+            if img.width < 250 or img.height < 180:
+                continue
+            if img.width > 1200:
+                nou_alt = int(img.height * (1200 / float(img.width)))
+                img = img.resize((1200, nou_alt), Image.Resampling.LANCZOS)
 
-        for qualitat in (84, 72, 60):
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=qualitat, optimize=True)
-            dades = buf.getvalue()
-            if len(dades) <= 900 * 1024:
-                return dades
-    except Exception as e:
-        print(f"  Avís preparant imatge per a Bluesky: {e}")
+            for qualitat in (84, 72, 60):
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=qualitat, optimize=True)
+                dades = buf.getvalue()
+                if len(dades) <= 900 * 1024:
+                    return dades
+        except Exception as e:
+            print(f"  Avís preparant imatge ({img_url[:70]}): {e}")
     return None
 
 
@@ -361,7 +401,7 @@ def publicar_a_bsky(post, text_bsky, did, jwt):
     headers_auth = {"Authorization": f"Bearer {jwt}"}
 
     thumb_blob = None
-    img_bytes = preparar_imatge_bsky(post["img_url"])
+    img_bytes = preparar_imatge_bsky(post["img_candidates"])
     if img_bytes:
         r_blob = requests.post(
             "https://bsky.social/xrpc/com.atproto.repo.uploadBlob",
@@ -375,7 +415,7 @@ def publicar_a_bsky(post, text_bsky, did, jwt):
     external_card = {
         "uri": post["link"],
         "title": post["titol"][:250],
-        "description": post["resum"][:300],
+        "description": netejar_peu_yoast(post["resum"])[:300],
     }
     if thumb_blob:
         external_card["thumb"] = thumb_blob
@@ -407,28 +447,53 @@ def publicar_a_bsky(post, text_bsky, did, jwt):
     print(f"  [BSKY] Publicat: {post['titol']} (Imatge: {'Sí' if thumb_blob else 'No'})")
 
 
+def publicar_a_facebook(post, text_facebook):
+    text_net = re.sub(r"https?://\S+", "", text_facebook).strip()
+    r = requests.post(
+        f"https://graph.facebook.com/{FB_PAGE_ID}/feed",
+        data={
+            "message": text_net,
+            "link": post["link"],
+            "access_token": FB_PAGE_TOKEN,
+        },
+        timeout=25
+    )
+    if r.status_code not in (200, 201):
+        raise RuntimeError(f"Facebook API ({r.status_code}): {r.text[:250]}")
+    print(f"  [FACEBOOK] Publicat: {post['titol']} (ID: {r.json().get('id', 'OK')})")
+
+
 def executar_difusio():
     bsky_actiu = bool(BSKY_HANDLE and BSKY_APP_PASSWORD)
-    if not bsky_actiu:
+    fb_actiu = bool(FB_PAGE_ID and FB_PAGE_TOKEN)
+
+    if not (bsky_actiu or fb_actiu):
         print("Cap xarxa social configurada als Secrets. Sortint.")
         return
 
     registre = carregar_registre()
     publicats_bsky = {str(x) for x in registre["bsky"]}
+    publicats_fb = {str(x) for x in registre["facebook"]}
 
     posts = obtenir_posts_recents()
-    pendents = [
-        p for p in posts
-        if bsky_actiu and str(p["id"]) not in publicats_bsky and p["link"] not in publicats_bsky
-    ]
+    pendents = []
+    for p in posts:
+        pid = str(p["id"])
+        plink = p["link"]
+        falta_bsky = bsky_actiu and pid not in publicats_bsky and plink not in publicats_bsky
+        falta_fb = fb_actiu and pid not in publicats_fb and plink not in publicats_fb
+        if falta_bsky or falta_fb:
+            pendents.append(p)
 
     if not pendents:
         print("No hi ha notícies noves pendents de difondre.")
         return
 
-    did_bsky, jwt_bsky = iniciar_sessio_bsky()
-    comptador = 0
+    did_bsky, jwt_bsky = (None, None)
+    if bsky_actiu and any(str(p["id"]) not in publicats_bsky and p["link"] not in publicats_bsky for p in pendents):
+        did_bsky, jwt_bsky = iniciar_sessio_bsky()
 
+    comptador = 0
     for post in pendents:
         if comptador >= MAX_POSTS_PER_TANDA:
             break
@@ -437,13 +502,20 @@ def executar_difusio():
             if not post["titol"]:
                 continue
 
-            print(f"\nPreparant difusió per a: [{post['id']}] {post['titol']}")
+            pid = str(post["id"])
+            plink = post["link"]
+            print(f"\nPreparant difusió per a: [{pid}] {post['titol']}")
             copies = redactar_copies_xarxes(post)
 
-            if bsky_actiu and str(post["id"]) not in publicats_bsky:
+            if bsky_actiu and pid not in publicats_bsky and plink not in publicats_bsky:
                 publicar_a_bsky(post, copies.get("text_bsky", post["titol"]), did_bsky, jwt_bsky)
                 registre["bsky"].append(post["id"])
-                publicats_bsky.add(str(post["id"]))
+                publicats_bsky.add(pid)
+
+            if fb_actiu and pid not in publicats_fb and plink not in publicats_fb:
+                publicar_a_facebook(post, copies.get("text_facebook", post["titol"]))
+                registre["facebook"].append(post["id"])
+                publicats_fb.add(pid)
 
             comptador += 1
             time.sleep(3)
