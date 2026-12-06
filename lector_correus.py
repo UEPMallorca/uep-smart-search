@@ -19,7 +19,7 @@ from google import genai
 from google.genai import types
 
 # --- CONFIGURACIÓ ---
-ESTAT_PUBLICACIO = "publish" # Canvia a "publish" quan validis la prova
+ESTAT_PUBLICACIO = "publish"
 DIES_ENRERE_CORREUS = 2
 FITXER_REGISTRE = "correus_processats.json"
 MAX_CORREUS_PER_EXECUCIO = 20
@@ -510,6 +510,7 @@ Si el correu SÍ és una notícia cultural vàlida i NO duplicada (`"es_noticia_
 - Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial sense acte d'agenda, omet aquesta secció.
 - Sense blocs interns: NO afegeixis propostes de titulars, ni línia <hr>, ni posts per a xarxes socials dins del cos de l'article.
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
+- Camps d'esdeveniment (ACF): Si la notícia correspon a un acte presencial a Mallorca o una estrena amb data concreta, omple "esdeveniment_data" (ex: "15 de desembre de 2026" o "Del 12 al 14 de desembre de 2026"), "esdeveniment_hora" (ex: "20.00 h", o "" si no hi figura) i "esdeveniment_lloc" (ex: "Teatre Principal, Palma" o la plataforma, o "" si no hi figura). Si és un llibre o notícia sense data d'acte, deixa els tres camps buits (""). NO inventis cap dada.
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
 {{
@@ -520,6 +521,9 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
   "frase_clau": "Frase clau objectiu SEO de 2 a 4 paraules",
   "metadescripcio": "Meta descripció SEO de màxim 140 caràcters que inclogui la frase_clau",
   "etiquetes": ["Cultura", "Mallorca", "Palma"],
+  "esdeveniment_data": "",
+  "esdeveniment_hora": "",
+  "esdeveniment_lloc": "",
   "contingut_html": "<p>Cos complet de la notícia en HTML net...</p>"
 }}
 """
@@ -707,6 +711,10 @@ def crear_entrada_wordpress(article, imatges_correu):
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
 
+    ev_data = normalitzar_toponim_palma((article.get("esdeveniment_data") or "").strip())
+    ev_hora = normalitzar_toponim_palma((article.get("esdeveniment_hora") or "").strip())
+    ev_lloc = normalitzar_toponim_palma((article.get("esdeveniment_lloc") or "").strip())
+
     media_id_principal = None
     if imatges_correu:
         media_id_principal, _ = pujar_imatge_wordpress(imatges_correu[0], titol, sufix="-1")
@@ -730,6 +738,13 @@ def crear_entrada_wordpress(article, imatges_correu):
             "_yoast_wpseo_metadesc": metadesc,
         },
     }
+
+    if ev_data or ev_hora or ev_lloc:
+        payload["acf"] = {
+            "data": ev_data,
+            "hora": ev_hora,
+            "lloc": ev_lloc,
+        }
 
     if media_id_principal:
         payload["featured_media"] = int(media_id_principal)
@@ -765,7 +780,8 @@ def crear_entrada_wordpress(article, imatges_correu):
         except Exception:
             pass
 
-    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {media_id_principal or 'Sense imatge'})")
+    info_ev = f" | ACF: {ev_data} / {ev_hora} / {ev_lloc}" if ev_data else ""
+    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {media_id_principal or 'Sense imatge'}{info_ev})")
     return f"{titol} — {metadesc}"
 
 
