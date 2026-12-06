@@ -80,7 +80,68 @@ def generar_amb_fallback(models, contents, config):
                 ultim_error = e
                 continue
             raise
-    raise ultim_error
+    raise ultim_error or RuntimeError("Cap model Gemini disponible.")
+
+
+def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=30):
+    headers = {"User-Agent": BROWSER_UA}
+    endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
+    ultim_error = None
+
+    for endpoint in endpoints:
+        for intent in range(3):
+            try:
+                files_actual = None
+                if files:
+                    nom_f, bytes_f, mime_f = files
+                    files_actual = {"file": (nom_f, io.BytesIO(bytes_f), mime_f)}
+
+                r = requests.request(
+                    method=metode,
+                    url=endpoint,
+                    headers=headers,
+                    params=params,
+                    json=json_data,
+                    files=files_actual,
+                    data=data_form,
+                    auth=WP_AUTH,
+                    timeout=timeout,
+                )
+                if r.status_code == 429:
+                    espera = min(max(int(r.headers.get("Retry-After", 12 * (intent + 1))), 8), 40)
+                    print(f"  Avís límit temporal WP (429) a {ruta}. Esperant {espera}s...")
+                    ultim_error = RuntimeError(f"HTTP 429 a {endpoint}")
+                    time.sleep(espera)
+                    continue
+                if r.status_code >= 500:
+                    ultim_error = RuntimeError(f"HTTP {r.status_code} a {endpoint}")
+                    time.sleep(4)
+                    continue
+                return r
+            except Exception as e:
+                ultim_error = e
+                time.sleep(3)
+    if ultim_error:
+        raise ultim_error
+    return None
+
+
+def detectar_esquema_acf():
+    info = {"data_picker": False, "hora_picker": False}
+    try:
+        r = peticio_wp("OPTIONS", "/posts", timeout=15)
+        if r is not None and r.status_code == 200:
+            schema = r.json().get("schema", {})
+            acf_props = schema.get("properties", {}).get("acf", {}).get("properties", {})
+            data_str = json.dumps(acf_props.get("data", {})).lower()
+            hora_str = json.dumps(acf_props.get("hora", {})).lower()
+            if any(k in data_str for k in ('"date"', "yyyymmdd", "y-m-d", "date_picker")):
+                info["data_picker"] = True
+            if any(k in hora_str for k in ('"time"', "hh:mm", "h:i", "time_picker")):
+                info["hora_picker"] = True
+    except Exception as e:
+        print(f"  Avís inspeccionant esquema ACF: {e}")
+    return info
 
 
 def decodificar_capcalera(valor):
@@ -119,14 +180,8 @@ def obtenir_entrades_recents_wp():
     entrades = []
     try:
         for estat in ("publish", "draft"):
-            r = requests.get(
-                f"{WP_BASE_URL}/posts",
-                headers={"User-Agent": BROWSER_UA},
-                params={"per_page": 45, "status": estat},
-                auth=WP_AUTH,
-                timeout=15
-            )
-            if r.status_code == 200:
+            r = peticio_wp("GET", "/posts", params={"per_page": 45, "status": estat}, timeout=20)
+            if r is not None and r.status_code == 200:
                 for p in r.json():
                     t = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
                     exc = BeautifulSoup(p.get("excerpt", {}).get("rendered", ""), "html.parser").get_text(strip=True)
@@ -154,15 +209,19 @@ def validar_imatge(dades_bytes, nom_referencia=""):
         if ratio > 3.5 or ratio < 0.28:
             return None
 
-        format_img = (img.format or "").upper()
-        if img.mode not in ("RGB", "RGBA") or format_img not in ("JPEG", "PNG", "WEBP"):
-            buf = io.BytesIO()
-            img.convert("RGB").save(buf, format="JPEG", quality=88)
+        if img.width > 1800 or img.height > 1800:
+            img.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+            ample, alt = img.size
+
+        buf = io.BytesIO()
+        if img.mode == "RGBA":
+            img.save(buf, format="PNG", optimize=True)
+            dades_bytes = buf.getvalue()
+            ext, mime = "png", "image/png"
+        else:
+            img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
             dades_bytes = buf.getvalue()
             ext, mime = "jpg", "image/jpeg"
-        else:
-            ext_map = {"JPEG": ("jpg", "image/jpeg"), "PNG": ("png", "image/png"), "WEBP": ("webp", "image/webp")}
-            ext, mime = ext_map[format_img]
 
         digest = hashlib.md5(dades_bytes).hexdigest()
         return {
@@ -468,7 +527,7 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     material_base = (
         f"REMITENT: {correu['remitent']}\n"
         f"ASSUMPTE: {correu['assumpte']}\n"
-        f"DATA CORREU: {correu['data']}\n\n"
+        f"DATA_ENVIAMENT_CORREU_NO_ESDEVENIMENT: {correu['data']}\n\n"
         f"--- COS DEL MISSATGE ---\n{correu['cos_text']}\n\n"
         f"{correu['adjunts_text']}\n\n"
         f"{correu['textos_web']}"
@@ -507,10 +566,18 @@ Si el correu SÍ és una notícia cultural vàlida i NO duplicada (`"es_noticia_
 - Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions i títols d'obres sense traduir-los ni adaptar-los.
 - Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a persones clau, municipis, editorials, plataformes o espais culturals i dates rellevants.
 - Densitat de paraula clau: Defineix una "frase_clau" de 2 a 4 paraules i assegura't que apareix de forma natural al "titol", al primer paràgraf (<p>), unes 2 vegades més al llarg del cos i dins de la "metadescripcio".
-- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial sense acte d'agenda, omet aquesta secció.
+- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de lista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial sense acte d'agenda, omet aquesta secció.
 - Sense blocs interns: NO afegeixis propostes de titulars, ni línia <hr>, ni posts per a xarxes socials dins del cos de l'article.
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
-- Camps d'esdeveniment (ACF): Si la notícia correspon a un acte presencial a Mallorca o una estrena amb data concreta, omple "esdeveniment_data" (ex: "15 de desembre de 2026" o "Del 12 al 14 de desembre de 2026"), "esdeveniment_hora" (ex: "20.00 h", o "" si no hi figura) i "esdeveniment_lloc" (ex: "Teatre Principal, Palma" o la plataforma, o "" si no hi figura). Si és un llibre o notícia sense data d'acte, deixa els tres camps buits (""). NO inventis cap dada.
+- Camps d'esdeveniment (ACF) — MOLT IMPORTANT:
+  * PROHIBIT copiar mai "DATA_ENVIAMENT_CORREU_NO_ESDEVENIMENT" ni la data/hora en què s'ha enviat el correu.
+  * Només si el contingut de la nota o cartell indica expressament la data de l'acte o estrena, omple:
+    - "esdeveniment_data": text en català (ex: "15 de desembre de 2026" o "Del 12 al 14 de desembre de 2026", o "" si no hi ha data d'acte).
+    - "esdeveniment_data_iso": data d'inici en format exacte "YYYY-MM-DD" (ex: "2026-12-15", o "" si no hi ha data concreta).
+    - "esdeveniment_hora": hora en català (ex: "20.00 h", o "" si no figura al text).
+    - "esdeveniment_hora_iso": hora en format 24h "HH:MM:SS" (ex: "20:00:00", o "" si no figura al text).
+    - "esdeveniment_lloc": espai i municipi (ex: "Teatre Principal, Palma" o plataforma, o "" si no figura al text).
+  * Si és un llibre, disc o notícia general sense data d'acte, deixa TOTS AQUESTS CAMPS BUITS ("").
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
 {{
@@ -522,7 +589,9 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
   "metadescripcio": "Meta descripció SEO de màxim 140 caràcters que inclogui la frase_clau",
   "etiquetes": ["Cultura", "Mallorca", "Palma"],
   "esdeveniment_data": "",
+  "esdeveniment_data_iso": "",
   "esdeveniment_hora": "",
+  "esdeveniment_hora_iso": "",
   "esdeveniment_lloc": "",
   "contingut_html": "<p>Cos complet de la notícia en HTML net...</p>"
 }}
@@ -549,7 +618,7 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
         contents,
         types.GenerateContentConfig(
             system_instruction=prompt_sistema,
-            temperature=0.3,
+            temperature=0.25,
             max_output_tokens=16384,
             response_mime_type="application/json",
         )
@@ -565,51 +634,31 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt, sufix=""):
         return None, None
     slug_nom = re.sub(r"[^a-z0-9]+", "-", titol_alt.lower()).strip("-")[:45] or "premsa-uep"
     nom_fitxer = f"{slug_nom}{sufix}.{imatge_dict['ext']}"
-    headers = {"User-Agent": BROWSER_UA}
 
-    endpoints = [f"{WP_BASE_URL}/media", f"{WP_ALT_BASE_URL}/media"]
+    r = peticio_wp(
+        "POST",
+        "/media",
+        files=(nom_fitxer, imatge_dict["bytes"], imatge_dict["mime"]),
+        data_form={"title": titol_alt, "alt_text": titol_alt},
+        timeout=35,
+    )
+    if r is not None and r.status_code in (200, 201):
+        dades_media = r.json()
+        media_id = dades_media.get("id")
+        source_url = dades_media.get("source_url", "")
+        print(f"  Imatge pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
+        return media_id, source_url
 
-    for endpoint in endpoints:
-        try:
-            files = {
-                "file": (nom_fitxer, io.BytesIO(imatge_dict["bytes"]), imatge_dict["mime"])
-            }
-            data_form = {
-                "title": titol_alt,
-                "alt_text": titol_alt,
-            }
-            r = requests.post(
-                endpoint,
-                headers=headers,
-                files=files,
-                data=data_form,
-                auth=WP_AUTH,
-                timeout=30
-            )
-            if r.status_code in (200, 201):
-                dades_media = r.json()
-                media_id = dades_media.get("id")
-                source_url = dades_media.get("source_url", "")
-                print(f"  Imatge pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
-                return media_id, source_url
-            else:
-                print(f"  Avís pujant imatge a {endpoint} (HTTP {r.status_code})")
-        except Exception as e:
-            print(f"  Avís pujant imatge a {endpoint}: {e}")
-
+    codi = r.status_code if r is not None else "sense resposta"
+    print(f"  Avís pujant imatge '{nom_fitxer}' (HTTP {codi})")
     return None, None
 
 
 def obtenir_id_categoria_wp(slug):
     for candidat in (slug, "cultura", "altres"):
         try:
-            r = requests.get(
-                f"{WP_BASE_URL}/categories",
-                headers={"User-Agent": BROWSER_UA},
-                params={"slug": candidat},
-                timeout=15
-            )
-            if r.status_code == 200 and r.json():
+            r = peticio_wp("GET", "/categories", params={"slug": candidat}, timeout=15)
+            if r is not None and r.status_code == 200 and r.json():
                 return [r.json()[0]["id"]]
         except Exception:
             pass
@@ -622,26 +671,14 @@ def obtenir_o_crear_etiquetes(llista_noms):
         nom_net = normalitzar_toponim_palma(nom.strip())
         if not nom_net:
             continue
-        r = requests.get(
-            f"{WP_BASE_URL}/tags",
-            headers={"User-Agent": BROWSER_UA},
-            params={"search": nom_net},
-            auth=WP_AUTH,
-            timeout=15
-        )
-        if r.status_code == 200:
+        r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=15)
+        if r is not None and r.status_code == 200:
             coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
             if coincidencies:
                 ids.append(coincidencies[0]["id"])
                 continue
-        r_create = requests.post(
-            f"{WP_BASE_URL}/tags",
-            headers={"User-Agent": BROWSER_UA},
-            json={"name": nom_net},
-            auth=WP_AUTH,
-            timeout=15
-        )
-        if r_create.status_code in (200, 201):
+        r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=15)
+        if r_create is not None and r_create.status_code in (200, 201):
             ids.append(r_create.json()["id"])
     return ids
 
@@ -675,35 +712,56 @@ def inserir_segona_imatge_cos(html, url_imatge, titol_alt):
 
 
 def vincular_imatge_a_post(post_id, media_id):
-    headers = {"User-Agent": BROWSER_UA}
+    if not (post_id and media_id):
+        return False
+    media_int = int(media_id)
     try:
-        requests.post(
-            f"{WP_BASE_URL}/media/{media_id}",
-            headers=headers,
-            auth=WP_AUTH,
-            json={"post": post_id},
-            timeout=15
-        )
+        peticio_wp("POST", f"/media/{media_int}", json_data={"post": int(post_id)}, timeout=15)
     except Exception:
         pass
 
-    for endpoint in (f"{WP_BASE_URL}/posts/{post_id}", f"{WP_ALT_BASE_URL}/posts/{post_id}"):
-        try:
-            r = requests.post(
-                endpoint,
-                headers=headers,
-                auth=WP_AUTH,
-                json={"featured_media": int(media_id)},
-                timeout=20
-            )
-            if r.status_code == 200 and r.json().get("featured_media") == int(media_id):
-                return True
-        except Exception:
-            pass
+    time.sleep(1)
+    r = peticio_wp(
+        "POST",
+        f"/posts/{int(post_id)}",
+        json_data={
+            "featured_media": media_int,
+            "meta": {"_thumbnail_id": str(media_int)},
+        },
+        timeout=25,
+    )
+    if r is not None and r.status_code == 200 and r.json().get("featured_media") == media_int:
+        return True
     return False
 
 
-def crear_entrada_wordpress(article, imatges_correu):
+def construir_payload_acf(article, esquema_acf):
+    ev_data_txt = normalitzar_toponim_palma((article.get("esdeveniment_data") or "").strip())
+    ev_data_iso = (article.get("esdeveniment_data_iso") or "").strip()
+    ev_hora_txt = normalitzar_toponim_palma((article.get("esdeveniment_hora") or "").strip())
+    ev_hora_iso = (article.get("esdeveniment_hora_iso") or "").strip()
+    ev_lloc = normalitzar_toponim_palma((article.get("esdeveniment_lloc") or "").strip())
+
+    ev_data_yyyymmdd = ev_data_iso.replace("-", "") if re.match(r"^\d{4}-\d{2}-\d{2}$", ev_data_iso) else ""
+    if ev_hora_iso and re.match(r"^\d{2}:\d{2}$", ev_hora_iso):
+        ev_hora_iso = f"{ev_hora_iso}:00"
+    elif not re.match(r"^\d{2}:\d{2}:\d{2}$", ev_hora_iso):
+        ev_hora_iso = ""
+
+    val_data = ev_data_yyyymmdd if (esquema_acf.get("data_picker") and ev_data_yyyymmdd) else ev_data_txt
+    val_hora = ev_hora_iso if (esquema_acf.get("hora_picker") and ev_hora_iso) else ev_hora_txt
+
+    acf_text = {"data": val_data, "hora": val_hora, "lloc": ev_lloc}
+    acf_iso = {
+        "data": ev_data_yyyymmdd or ev_data_txt,
+        "hora": ev_hora_iso or ev_hora_txt,
+        "lloc": ev_lloc,
+    }
+    te_dades = bool(ev_data_txt or ev_data_iso or ev_hora_txt or ev_lloc)
+    return te_dades, acf_text, acf_iso, ev_data_iso
+
+
+def crear_entrada_wordpress(article, imatges_correu, esquema_acf):
     titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
     metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
     frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
@@ -711,77 +769,105 @@ def crear_entrada_wordpress(article, imatges_correu):
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
 
-    ev_data = normalitzar_toponim_palma((article.get("esdeveniment_data") or "").strip())
-    ev_hora = normalitzar_toponim_palma((article.get("esdeveniment_hora") or "").strip())
-    ev_lloc = normalitzar_toponim_palma((article.get("esdeveniment_lloc") or "").strip())
-
     media_id_principal = None
     if imatges_correu:
         media_id_principal, _ = pujar_imatge_wordpress(imatges_correu[0], titol, sufix="-1")
+        time.sleep(1.5)
 
+    media_id_segona = None
     if len(imatges_correu) > 1:
         media_id_segona, url_segona = pujar_imatge_wordpress(imatges_correu[1], titol, sufix="-2")
         if url_segona:
             contingut = inserir_segona_imatge_cos(contingut, url_segona, titol)
-    else:
-        media_id_segona = None
+        time.sleep(1.5)
 
+    te_acf, acf_inicial, acf_iso, ev_data_iso = construir_payload_acf(article, esquema_acf)
+
+    meta_dict = {
+        "_yoast_wpseo_focuskw": frase_clau,
+        "_yoast_wpseo_metadesc": metadesc,
+    }
+    if media_id_principal:
+        meta_dict["_thumbnail_id"] = str(int(media_id_principal))
+
+    # 1. Crear primer en esborrany per assegurar portada i camps ACF sense interferències de plugins
     payload = {
         "title": titol,
         "content": contingut,
         "excerpt": metadesc,
-        "status": ESTAT_PUBLICACIO,
+        "status": "draft",
         "categories": cat_ids,
         "tags": tag_ids,
-        "meta": {
-            "_yoast_wpseo_focuskw": frase_clau,
-            "_yoast_wpseo_metadesc": metadesc,
-        },
+        "meta": meta_dict,
     }
-
-    if ev_data or ev_hora or ev_lloc:
-        payload["acf"] = {
-            "data": ev_data,
-            "hora": ev_hora,
-            "lloc": ev_lloc,
-        }
-
+    if te_acf:
+        payload["acf"] = acf_inicial
     if media_id_principal:
         payload["featured_media"] = int(media_id_principal)
 
-    resp = requests.post(
-        f"{WP_BASE_URL}/posts",
-        headers={"User-Agent": BROWSER_UA},
-        auth=WP_AUTH,
-        json=payload,
-        timeout=30
-    )
+    resp = peticio_wp("POST", "/posts", json_data=payload, timeout=30)
     resp.raise_for_status()
     dades = resp.json()
     post_id = dades.get("id")
-    featured_actual = dades.get("featured_media")
 
+    # 2. Verificar que la imatge destacada ha quedat vinculada (amb fallback a la segona si cal)
+    featured_actual = dades.get("featured_media") or 0
     if media_id_principal:
-        if featured_actual != int(media_id_principal):
+        if int(featured_actual) != int(media_id_principal):
             ok = vincular_imatge_a_post(post_id, media_id_principal)
-            print(f"  -> Forçant vinculació de portada (ID {media_id_principal}) al post {post_id}: {'OK' if ok else 'Revisar'}")
+            if not ok and media_id_segona:
+                print(f"  Avís: provant segona imatge (ID {media_id_segona}) com a portada...")
+                ok = vincular_imatge_a_post(post_id, media_id_segona)
+                if ok:
+                    media_id_principal = media_id_segona
+            print(f"  -> Vinculació portada post {post_id} (ID {media_id_principal}): {'OK' if ok else 'Revisar'}")
         else:
-            vincular_imatge_a_post(post_id, media_id_principal)
+            try:
+                peticio_wp("POST", f"/media/{int(media_id_principal)}", json_data={"post": int(post_id)}, timeout=15)
+            except Exception:
+                pass
 
     if media_id_segona and post_id:
         try:
-            requests.post(
-                f"{WP_BASE_URL}/media/{media_id_segona}",
-                headers={"User-Agent": BROWSER_UA},
-                auth=WP_AUTH,
-                json={"post": post_id},
-                timeout=15
-            )
+            peticio_wp("POST", f"/media/{int(media_id_segona)}", json_data={"post": int(post_id)}, timeout=15)
         except Exception:
             pass
 
-    info_ev = f" | ACF: {ev_data} / {ev_hora} / {ev_lloc}" if ev_data else ""
-    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {media_id_principal or 'Sense imatge'}{info_ev})")
+    # 3. Verificar si ACF ha desat els camps o si els ha convertit a la data d'avui per ser Date/Time Picker
+    acf_guardat = dades.get("acf") if isinstance(dades.get("acf"), dict) else {}
+    if te_acf:
+        avui_ymd = datetime.now().strftime("%Y%m%d")
+        avui_dmy = datetime.now().strftime("%d/%m/%Y")
+        data_retornada = str(acf_guardat.get("data") or "").strip()
+
+        if not acf_guardat:
+            print("  AVÍS ACF: WordPress no retorna camps 'acf'. Activa 'Mostrar en la API REST' a ACF -> Grups de camps.")
+        elif (
+            (not data_retornada or data_retornada in (avui_ymd, avui_dmy))
+            and ev_data_iso
+            and ev_data_iso.replace("-", "") != avui_ymd
+        ):
+            print("  -> Detectat selector de data/hora a ACF; reenviant format ISO (YYYYMMDD / HH:MM:SS)...")
+            r_acf = peticio_wp("POST", f"/posts/{int(post_id)}", json_data={"acf": acf_iso}, timeout=20)
+            if r_acf is not None and r_acf.status_code == 200 and isinstance(r_acf.json().get("acf"), dict):
+                acf_guardat = r_acf.json()["acf"]
+
+    # 4. Publicar definitivament l'entrada un cop portada i ACF estan verificats
+    if ESTAT_PUBLICACIO != "draft":
+        time.sleep(1)
+        update_pub = {"status": ESTAT_PUBLICACIO}
+        if media_id_principal:
+            update_pub["featured_media"] = int(media_id_principal)
+        r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=25)
+        if r_pub is not None and r_pub.status_code == 200:
+            dades = r_pub.json()
+            featured_actual = dades.get("featured_media") or featured_actual
+
+    info_ev = (
+        f" | ACF WP: data='{acf_guardat.get('data', '')}' / hora='{acf_guardat.get('hora', '')}' / lloc='{acf_guardat.get('lloc', '')}'"
+        if te_acf else ""
+    )
+    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {featured_actual or 'Cap'}{info_ev})")
     return f"{titol} — {metadesc}"
 
 
@@ -789,6 +875,7 @@ def executar_lector():
     ids_processats = carregar_registre_processats()
     set_ids = set() if IGNORAR_REGISTRE else set(ids_processats)
     entrades_wp = obtenir_entrades_recents_wp()
+    esquema_acf = detectar_esquema_acf()
 
     data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
     print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de} (ignorar_registre={IGNORAR_REGISTRE})...")
@@ -835,7 +922,7 @@ def executar_lector():
         try:
             resultat = processar_amb_gemini(correu, entrades_wp)
             if resultat.get("es_noticia_cultural_mallorca"):
-                resum_nova = crear_entrada_wordpress(resultat, correu["imatges"])
+                resum_nova = crear_entrada_wordpress(resultat, correu["imatges"], esquema_acf)
                 entrades_wp.insert(0, f"{correu['assumpte']} | {resum_nova}")
             else:
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
