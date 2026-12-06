@@ -630,4 +630,20 @@ def executar_lector():
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
 
             registre["ids"].append(msg_id)
-            set
+            set_ids.add(msg_id)
+            if assumpte_norm:
+                registre["assumptes"].append(assumpte_norm)
+            if empremta:
+                registre["empremtes"].append(empremta)
+            comptador_nous += 1
+            time.sleep(2)
+        except Exception as e:
+            print(f"  Error processant correu '{assumpte_prev}': {e}")
+
+    mail.logout()
+    desar_registre_processats(registre)
+    print(f"\nRevisió completada. Correus nous processats en aquesta tanda: {comptador_nous}")
+
+
+if __name__ == "__main__":
+    executar_lector()
