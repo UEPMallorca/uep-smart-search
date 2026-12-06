@@ -126,24 +126,6 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
     return None
 
 
-def detectar_esquema_acf():
-    info = {"data_picker": False, "hora_picker": False}
-    try:
-        r = peticio_wp("OPTIONS", "/posts", timeout=15)
-        if r is not None and r.status_code == 200:
-            schema = r.json().get("schema", {})
-            acf_props = schema.get("properties", {}).get("acf", {}).get("properties", {})
-            data_str = json.dumps(acf_props.get("data", {})).lower()
-            hora_str = json.dumps(acf_props.get("hora", {})).lower()
-            if any(k in data_str for k in ('"date"', "yyyymmdd", "y-m-d", "date_picker")):
-                info["data_picker"] = True
-            if any(k in hora_str for k in ('"time"', "hh:mm", "h:i", "time_picker")):
-                info["hora_picker"] = True
-    except Exception as e:
-        print(f"  Avís inspeccionant esquema ACF: {e}")
-    return info
-
-
 def decodificar_capcalera(valor):
     if not valor:
         return ""
@@ -527,7 +509,7 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     material_base = (
         f"REMITENT: {correu['remitent']}\n"
         f"ASSUMPTE: {correu['assumpte']}\n"
-        f"DATA_ENVIAMENT_CORREU_NO_ESDEVENIMENT: {correu['data']}\n\n"
+        f"CAPCALERA_ENVIAMENT_EMAIL_IGNORAR_PER_AGENDA: {correu['data']}\n\n"
         f"--- COS DEL MISSATGE ---\n{correu['cos_text']}\n\n"
         f"{correu['adjunts_text']}\n\n"
         f"{correu['textos_web']}"
@@ -566,17 +548,15 @@ Si el correu SÍ és una notícia cultural vàlida i NO duplicada (`"es_noticia_
 - Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions i títols d'obres sense traduir-los ni adaptar-los.
 - Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a persones clau, municipis, editorials, plataformes o espais culturals i dates rellevants.
 - Densitat de paraula clau: Defineix una "frase_clau" de 2 a 4 paraules i assegura't que apareix de forma natural al "titol", al primer paràgraf (<p>), unes 2 vegades més al llarg del cos i dins de la "metadescripcio".
-- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de lista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial sense acte d'agenda, omet aquesta secció.
+- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial sense acte d'agenda, omet aquesta secció.
 - Sense blocs interns: NO afegeixis propostes de titulars, ni línia <hr>, ni posts per a xarxes socials dins del cos de l'article.
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - Camps d'esdeveniment (ACF) — MOLT IMPORTANT:
-  * PROHIBIT copiar mai "DATA_ENVIAMENT_CORREU_NO_ESDEVENIMENT" ni la data/hora en què s'ha enviat el correu.
-  * Només si el contingut de la nota o cartell indica expressament la data de l'acte o estrena, omple:
-    - "esdeveniment_data": text en català (ex: "15 de desembre de 2026" o "Del 12 al 14 de desembre de 2026", o "" si no hi ha data d'acte).
-    - "esdeveniment_data_iso": data d'inici en format exacte "YYYY-MM-DD" (ex: "2026-12-15", o "" si no hi ha data concreta).
-    - "esdeveniment_hora": hora en català (ex: "20.00 h", o "" si no figura al text).
-    - "esdeveniment_hora_iso": hora en format 24h "HH:MM:SS" (ex: "20:00:00", o "" si no figura al text).
-    - "esdeveniment_lloc": espai i municipi (ex: "Teatre Principal, Palma" o plataforma, o "" si no figura al text).
+  * PROHIBIT copiar mai "CAPCALERA_ENVIAMENT_EMAIL_IGNORAR_PER_AGENDA" ni la data/hora d'enviament del correu.
+  * Només si el cos de la nota o cartell indica expressament la data de l'acte o estrena, omple:
+    - "esdeveniment_data_iso": data d'inici de l'acte en format exacte "YYYY-MM-DD" (ex: "2026-12-15"). Si és un rang de dies ("Del 12 al 14 de desembre de 2026"), posa el primer dia ("2026-12-12"). Si no hi ha data d'acte, deixa "".
+    - "esdeveniment_hora_iso": hora de l'acte en format 24h "HH:MM:SS" (ex: "20:00:00" o "19:30:00"). Si no hi figura hora concreta al text, deixa "".
+    - "esdeveniment_lloc": espai i municipi (ex: "Teatre Principal, Palma" o plataforma, o "" si no hi figura).
   * Si és un llibre, disc o notícia general sense data d'acte, deixa TOTS AQUESTS CAMPS BUITS ("").
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
@@ -588,9 +568,7 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
   "frase_clau": "Frase clau objectiu SEO de 2 a 4 paraules",
   "metadescripcio": "Meta descripció SEO de màxim 140 caràcters que inclogui la frase_clau",
   "etiquetes": ["Cultura", "Mallorca", "Palma"],
-  "esdeveniment_data": "",
   "esdeveniment_data_iso": "",
-  "esdeveniment_hora": "",
   "esdeveniment_hora_iso": "",
   "esdeveniment_lloc": "",
   "contingut_html": "<p>Cos complet de la notícia en HTML net...</p>"
@@ -735,37 +713,36 @@ def vincular_imatge_a_post(post_id, media_id):
     return False
 
 
-def construir_payload_acf(article, esquema_acf):
-    ev_data_txt = normalitzar_toponim_palma((article.get("esdeveniment_data") or "").strip())
+def construir_payload_acf(article):
     ev_data_iso = (article.get("esdeveniment_data_iso") or "").strip()
-    ev_hora_txt = normalitzar_toponim_palma((article.get("esdeveniment_hora") or "").strip())
     ev_hora_iso = (article.get("esdeveniment_hora_iso") or "").strip()
     ev_lloc = normalitzar_toponim_palma((article.get("esdeveniment_lloc") or "").strip())
 
-    ev_data_yyyymmdd = ev_data_iso.replace("-", "") if re.match(r"^\d{4}-\d{2}-\d{2}$", ev_data_iso) else ""
-    if ev_hora_iso and re.match(r"^\d{2}:\d{2}$", ev_hora_iso):
-        ev_hora_iso = f"{ev_hora_iso}:00"
-    elif not re.match(r"^\d{2}:\d{2}:\d{2}$", ev_hora_iso):
-        ev_hora_iso = ""
+    # ACF Selector de data espera format exacte AAAAMMDD (ex: 20261215)
+    data_acf = ev_data_iso.replace("-", "") if re.match(r"^\d{4}-\d{2}-\d{2}$", ev_data_iso) else ""
 
-    val_data = ev_data_yyyymmdd if (esquema_acf.get("data_picker") and ev_data_yyyymmdd) else ev_data_txt
-    val_hora = ev_hora_iso if (esquema_acf.get("hora_picker") and ev_hora_iso) else ev_hora_txt
+    # ACF Selector d'hora espera format exacte HH:MM:SS (ex: 20:00:00)
+    if re.match(r"^\d{2}:\d{2}$", ev_hora_iso):
+        hora_acf = f"{ev_hora_iso}:00"
+    elif re.match(r"^\d{2}:\d{2}:\d{2}$", ev_hora_iso):
+        hora_acf = ev_hora_iso
+    else:
+        hora_acf = ""
 
-    acf_text = {"data": val_data, "hora": val_hora, "lloc": ev_lloc}
-    acf_iso = {
-        "data": ev_data_yyyymmdd or ev_data_txt,
-        "hora": ev_hora_iso or ev_hora_txt,
+    acf_dict = {
+        "data": data_acf,
+        "hora": hora_acf,
         "lloc": ev_lloc,
     }
-    te_dades = bool(ev_data_txt or ev_data_iso or ev_hora_txt or ev_lloc)
-    return te_dades, acf_text, acf_iso, ev_data_iso
+    te_dades = bool(data_acf or hora_acf or ev_lloc)
+    return te_dades, acf_dict
 
 
-def crear_entrada_wordpress(article, imatges_correu, esquema_acf):
+def crear_entrada_wordpress(article, imatges_correu):
     titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
     metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
     frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
-    contingut = netejar_html(article.get("contingut_html") or "")
+    contingut_sense_img2 = netejar_html(article.get("contingut_html") or "")
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
 
@@ -775,13 +752,12 @@ def crear_entrada_wordpress(article, imatges_correu, esquema_acf):
         time.sleep(1.5)
 
     media_id_segona = None
+    url_segona = None
     if len(imatges_correu) > 1:
         media_id_segona, url_segona = pujar_imatge_wordpress(imatges_correu[1], titol, sufix="-2")
-        if url_segona:
-            contingut = inserir_segona_imatge_cos(contingut, url_segona, titol)
         time.sleep(1.5)
 
-    te_acf, acf_inicial, acf_iso, ev_data_iso = construir_payload_acf(article, esquema_acf)
+    te_acf, acf_dict = construir_payload_acf(article)
 
     meta_dict = {
         "_yoast_wpseo_focuskw": frase_clau,
@@ -790,10 +766,10 @@ def crear_entrada_wordpress(article, imatges_correu, esquema_acf):
     if media_id_principal:
         meta_dict["_thumbnail_id"] = str(int(media_id_principal))
 
-    # 1. Crear primer en esborrany per assegurar portada i camps ACF sense interferències de plugins
+    # 1. Crear primer en esborrany amb la imatge destacada i els camps ACF
     payload = {
         "title": titol,
-        "content": contingut,
+        "content": contingut_sense_img2,
         "excerpt": metadesc,
         "status": "draft",
         "categories": cat_ids,
@@ -801,7 +777,7 @@ def crear_entrada_wordpress(article, imatges_correu, esquema_acf):
         "meta": meta_dict,
     }
     if te_acf:
-        payload["acf"] = acf_inicial
+        payload["acf"] = acf_dict
     if media_id_principal:
         payload["featured_media"] = int(media_id_principal)
 
@@ -810,7 +786,7 @@ def crear_entrada_wordpress(article, imatges_correu, esquema_acf):
     dades = resp.json()
     post_id = dades.get("id")
 
-    # 2. Verificar que la imatge destacada ha quedat vinculada (amb fallback a la segona si cal)
+    # 2. Verificar vinculació de portada abans d'inserir la segona imatge al cos
     featured_actual = dades.get("featured_media") or 0
     if media_id_principal:
         if int(featured_actual) != int(media_id_principal):
@@ -833,29 +809,17 @@ def crear_entrada_wordpress(article, imatges_correu, esquema_acf):
         except Exception:
             pass
 
-    # 3. Verificar si ACF ha desat els camps o si els ha convertit a la data d'avui per ser Date/Time Picker
-    acf_guardat = dades.get("acf") if isinstance(dades.get("acf"), dict) else {}
-    if te_acf:
-        avui_ymd = datetime.now().strftime("%Y%m%d")
-        avui_dmy = datetime.now().strftime("%d/%m/%Y")
-        data_retornada = str(acf_guardat.get("data") or "").strip()
-
-        if not acf_guardat:
-            print("  AVÍS ACF: WordPress no retorna camps 'acf'. Activa 'Mostrar en la API REST' a ACF -> Grups de camps.")
-        elif (
-            (not data_retornada or data_retornada in (avui_ymd, avui_dmy))
-            and ev_data_iso
-            and ev_data_iso.replace("-", "") != avui_ymd
-        ):
-            print("  -> Detectat selector de data/hora a ACF; reenviant format ISO (YYYYMMDD / HH:MM:SS)...")
-            r_acf = peticio_wp("POST", f"/posts/{int(post_id)}", json_data={"acf": acf_iso}, timeout=20)
-            if r_acf is not None and r_acf.status_code == 200 and isinstance(r_acf.json().get("acf"), dict):
-                acf_guardat = r_acf.json()["acf"]
-
-    # 4. Publicar definitivament l'entrada un cop portada i ACF estan verificats
-    if ESTAT_PUBLICACIO != "draft":
+    # 3. Inserir la segona imatge al cos (si n'hi ha) i passar l'entrada a 'publish'
+    contingut_final = (
+        inserir_segona_imatge_cos(contingut_sense_img2, url_segona, titol)
+        if url_segona else contingut_sense_img2
+    )
+    if ESTAT_PUBLICACIO != "draft" or url_segona:
         time.sleep(1)
-        update_pub = {"status": ESTAT_PUBLICACIO}
+        update_pub = {
+            "status": ESTAT_PUBLICACIO,
+            "content": contingut_final,
+        }
         if media_id_principal:
             update_pub["featured_media"] = int(media_id_principal)
         r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=25)
@@ -863,6 +827,7 @@ def crear_entrada_wordpress(article, imatges_correu, esquema_acf):
             dades = r_pub.json()
             featured_actual = dades.get("featured_media") or featured_actual
 
+    acf_guardat = dades.get("acf") if isinstance(dades.get("acf"), dict) else acf_dict
     info_ev = (
         f" | ACF WP: data='{acf_guardat.get('data', '')}' / hora='{acf_guardat.get('hora', '')}' / lloc='{acf_guardat.get('lloc', '')}'"
         if te_acf else ""
@@ -875,7 +840,6 @@ def executar_lector():
     ids_processats = carregar_registre_processats()
     set_ids = set() if IGNORAR_REGISTRE else set(ids_processats)
     entrades_wp = obtenir_entrades_recents_wp()
-    esquema_acf = detectar_esquema_acf()
 
     data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
     print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de} (ignorar_registre={IGNORAR_REGISTRE})...")
@@ -922,7 +886,7 @@ def executar_lector():
         try:
             resultat = processar_amb_gemini(correu, entrades_wp)
             if resultat.get("es_noticia_cultural_mallorca"):
-                resum_nova = crear_entrada_wordpress(resultat, correu["imatges"], esquema_acf)
+                resum_nova = crear_entrada_wordpress(resultat, correu["imatges"])
                 entrades_wp.insert(0, f"{correu['assumpte']} | {resum_nova}")
             else:
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
