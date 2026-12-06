@@ -2,6 +2,12 @@ name: Lector de Correus UEP! Mallorca
 
 on:
   workflow_dispatch:
+    inputs:
+      ignorar_registre:
+        description: "Tornar a llegir correus recents encara que ja estiguin al registre?"
+        required: false
+        default: false
+        type: boolean
   schedule:
     # Cada 2 hores entre les 08:00 i les 22:00 hora de Palma (07:00 a 21:00 UTC a l'hivern)
     - cron: '0 7,9,11,13,15,17,19,21 * * *'
@@ -34,6 +40,7 @@ jobs:
           IMAP_HOST: ${{ secrets.IMAP_HOST }}
           IMAP_USER: ${{ secrets.IMAP_USER }}
           IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+          IGNORAR_REGISTRE: ${{ github.event.inputs.ignorar_registre || 'false' }}
         run: python lector_correus.py
 
       - name: Desar registre de correus processats
