@@ -25,10 +25,12 @@ MAX_CORREUS_PER_EXECUCIO = 20
 IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 # --------------------
 
-MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash"]
+MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-flash"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
+WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
+BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 IMAP_HOST = os.environ["IMAP_HOST"]
 IMAP_USER = os.environ["IMAP_USER"]
@@ -39,12 +41,14 @@ client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 DOMINIS_ENLLAC_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
     "youtu.be", "tiktok.com", "linkedin.com", "whatsapp.com", "t.me",
-    "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com"
+    "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com",
+    "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com"
 )
 
 PARAULES_ENLLAC_IGNORAR = (
     "unsubscribe", "baixa", "baja", "privacidad", "privacitat", "privacy",
-    "cookies", "aviso-legal", "avis-legal", "legal", "gestionar-suscripcion"
+    "cookies", "aviso-legal", "avis-legal", "legal", "gestionar-suscripcion",
+    "proteccion-datos", "proteccio-dades"
 )
 
 PARAULES_IMATGE_IGNORAR = (
@@ -116,6 +120,7 @@ def obtenir_entrades_recents_wp():
         for estat in ("publish", "draft"):
             r = requests.get(
                 f"{WP_BASE_URL}/posts",
+                headers={"User-Agent": BROWSER_UA},
                 params={"per_page": 45, "status": estat},
                 auth=WP_AUTH,
                 timeout=15
@@ -245,9 +250,7 @@ def extreure_imatges_html(html_body):
     if not html_body:
         return imatges
     soup = BeautifulSoup(html_body, "html.parser")
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    }
+    headers = {"User-Agent": BROWSER_UA}
     urls_candidates = []
 
     for img_tag in soup.find_all("img"):
@@ -306,9 +309,7 @@ def extreure_enllacos_utils(html_body, text_body):
 
 
 def llegir_enllac_nota_premsa(url):
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    }
+    headers = {"User-Agent": BROWSER_UA}
     try:
         r = requests.get(url, headers=headers, timeout=15)
         if r.status_code != 200:
@@ -316,7 +317,6 @@ def llegir_enllac_nota_premsa(url):
         soup = BeautifulSoup(r.text, "html.parser")
         imatges_web = []
 
-        # 1) og:image / twitter:image
         for prop in (("property", "og:image"), ("name", "twitter:image")):
             meta_img = soup.find("meta", attrs={prop[0]: prop[1]})
             if meta_img and meta_img.get("content"):
@@ -331,7 +331,6 @@ def llegir_enllac_nota_premsa(url):
             tag.decompose()
         contenidor = soup.find("main") or soup.find("article") or soup.body or soup
 
-        # 2) Enllaços directes de descàrrega de foto de premsa (<a href="...jpg">) o <img> amb data-src/src
         if not imatges_web:
             candidates_web = []
             for a_tag in contenidor.find_all("a", href=True):
@@ -403,7 +402,6 @@ def parsejar_correu(raw_bytes):
             if txt_doc.strip():
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:9000]}")
         else:
-            # Comprovar qualsevol altre adjunt o part inline per si és una imatge (inclòs octet-stream o cid:)
             img_ok = validar_imatge(payload, filename)
             if img_ok:
                 print(f"  [IMG ADJUNT] Trobada: '{filename or content_type}' ({img_ok['ample']}x{img_ok['alt']} px)")
@@ -535,32 +533,37 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt):
         return None
     slug_nom = re.sub(r"[^a-z0-9]+", "-", titol_alt.lower()).strip("-")[:50] or "premsa-uep"
     nom_fitxer = f"{slug_nom}.{imatge_dict['ext']}"
-    headers = {
-        "Content-Disposition": f'attachment; filename="{nom_fitxer}"',
-        "Content-Type": imatge_dict["mime"],
-    }
-    try:
-        r = requests.post(
-            f"{WP_BASE_URL}/media",
-            headers=headers,
-            data=imatge_dict["bytes"],
-            auth=WP_AUTH,
-            timeout=30
-        )
-        if r.status_code in (200, 201):
-            media_id = r.json().get("id")
-            requests.post(
-                f"{WP_BASE_URL}/media/{media_id}",
-                json={"alt_text": titol_alt, "title": titol_alt},
+    headers = {"User-Agent": BROWSER_UA}
+
+    # Provem primer pujada multipart estàndard i, si el tallafocs bloqueja /wp-json/, ruta alternativa ?rest_route=
+    endpoints = [f"{WP_BASE_URL}/media", f"{WP_ALT_BASE_URL}/media"]
+
+    for endpoint in endpoints:
+        try:
+            files = {
+                "file": (nom_fitxer, io.BytesIO(imatge_dict["bytes"]), imatge_dict["mime"])
+            }
+            data_form = {
+                "title": titol_alt,
+                "alt_text": titol_alt,
+            }
+            r = requests.post(
+                endpoint,
+                headers=headers,
+                files=files,
+                data=data_form,
                 auth=WP_AUTH,
-                timeout=15
+                timeout=30
             )
-            print(f"  Imatge pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
-            return media_id
-        else:
-            print(f"  Error pujant imatge a WordPress (HTTP {r.status_code}): {r.text[:250]}")
-    except Exception as e:
-        print(f"  Avís pujant imatge a WordPress: {e}")
+            if r.status_code in (200, 201):
+                media_id = r.json().get("id")
+                print(f"  Imatge pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
+                return media_id
+            else:
+                print(f"  Avís pujant imatge a {endpoint} (HTTP {r.status_code})")
+        except Exception as e:
+            print(f"  Avís pujant imatge a {endpoint}: {e}")
+
     return None
 
 
@@ -569,6 +572,7 @@ def obtenir_id_categoria_wp(slug):
         try:
             r = requests.get(
                 f"{WP_BASE_URL}/categories",
+                headers={"User-Agent": BROWSER_UA},
                 params={"slug": candidat},
                 timeout=15
             )
@@ -587,6 +591,7 @@ def obtenir_o_crear_etiquetes(llista_noms):
             continue
         r = requests.get(
             f"{WP_BASE_URL}/tags",
+            headers={"User-Agent": BROWSER_UA},
             params={"search": nom_net},
             auth=WP_AUTH,
             timeout=15
@@ -598,6 +603,7 @@ def obtenir_o_crear_etiquetes(llista_noms):
                 continue
         r_create = requests.post(
             f"{WP_BASE_URL}/tags",
+            headers={"User-Agent": BROWSER_UA},
             json={"name": nom_net},
             auth=WP_AUTH,
             timeout=15
@@ -644,7 +650,13 @@ def crear_entrada_wordpress(article, imatge_dict):
     if media_id:
         payload["featured_media"] = media_id
 
-    resp = requests.post(f"{WP_BASE_URL}/posts", auth=WP_AUTH, json=payload, timeout=30)
+    resp = requests.post(
+        f"{WP_BASE_URL}/posts",
+        headers={"User-Agent": BROWSER_UA},
+        auth=WP_AUTH,
+        json=payload,
+        timeout=30
+    )
     resp.raise_for_status()
     dades = resp.json()
     print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {dades.get('id')} (Imatge: {media_id or 'Sense imatge'})")
