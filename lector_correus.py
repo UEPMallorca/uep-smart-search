@@ -3,9 +3,9 @@ import re
 import io
 import json
 import time
+import zipfile
 import imaplib
 import email
-from difflib import SequenceMatcher
 from email.header import decode_header
 from urllib.parse import urljoin
 from datetime import datetime, timedelta
@@ -21,7 +21,7 @@ from google.genai import types
 ESTAT_PUBLICACIO = "draft"  # Canvia a "publish" quan validis la prova
 DIES_ENRERE_CORREUS = 2
 FITXER_REGISTRE = "correus_processats.json"
-MAX_CORREUS_PER_EXECUCIO = 8
+MAX_CORREUS_PER_EXECUCIO = 20
 # --------------------
 
 MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash"]
@@ -46,43 +46,17 @@ PARAULES_ENLLAC_IGNORAR = (
     "cookies", "aviso-legal", "avis-legal", "legal", "gestionar-suscripcion"
 )
 
+PARAULES_IMATGE_IGNORAR = (
+    "logo", "icon", "icono", "facebook", "instagram", "twitter", "youtube",
+    "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
+    "footer", "header", "capcalera", "cabecera", "pie", "peu"
+)
+
 
 def normalitzar_toponim_palma(text):
     if not text:
         return text
     return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
-
-
-def normalitzar_assumpte(assumpte):
-    if not assumpte:
-        return ""
-    s = assumpte.lower().strip()
-    s = re.sub(r"^(re|fwd|fw|rv|enc|nota de prensa|nota de premsa|np)\s*:\s*", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"[^a-z0-9àèéíòóúüçñ\s]", " ", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
-
-
-def calcular_empremta(correu):
-    base = f"{correu.get('assumpte', '')} {correu.get('cos_text', '')[:300]} {correu.get('adjunts_text', '')[:300]}"
-    base = re.sub(r"\s+", " ", base.lower()).strip()
-    return base[:400]
-
-
-def es_correu_duplicat(assumpte_norm, empremta, registre):
-    if assumpte_norm and len(assumpte_norm) >= 12:
-        if assumpte_norm in registre["assumptes"]:
-            return True
-        for prev_ass in registre["assumptes"]:
-            if len(prev_ass) >= 12 and SequenceMatcher(None, assumpte_norm, prev_ass).ratio() >= 0.85:
-                return True
-
-    if empremta and len(empremta) >= 60:
-        for prev_emp in registre["empremtes"]:
-            if len(prev_emp) >= 60 and SequenceMatcher(None, empremta, prev_emp).ratio() >= 0.80:
-                return True
-
-    return False
 
 
 def generar_amb_fallback(models, contents, config):
@@ -117,30 +91,22 @@ def decodificar_capcalera(valor):
 
 
 def carregar_registre_processats():
-    registre = {"ids": [], "assumptes": [], "empremtes": []}
     if os.path.exists(FITXER_REGISTRE):
         try:
             with open(FITXER_REGISTRE, "r", encoding="utf-8") as f:
                 dades = json.load(f)
                 if isinstance(dades, list):
-                    registre["ids"] = dades
-                elif isinstance(dades, dict):
-                    registre["ids"] = dades.get("ids", [])
-                    registre["assumptes"] = dades.get("assumptes", [])
-                    registre["empremtes"] = dades.get("empremtes", [])
+                    return dades
+                if isinstance(dades, dict):
+                    return dades.get("ids", [])
         except Exception:
             pass
-    return registre
+    return []
 
 
-def desar_registre_processats(registre):
-    dades_netes = {
-        "ids": registre["ids"][-500:],
-        "assumptes": registre["assumptes"][-300:],
-        "empremtes": registre["empremtes"][-300:],
-    }
+def desar_registre_processats(llista_ids):
     with open(FITXER_REGISTRE, "w", encoding="utf-8") as f:
-        json.dump(dades_netes, f, ensure_ascii=False, indent=2)
+        json.dump(llista_ids[-600:], f, ensure_ascii=False, indent=2)
 
 
 def obtenir_entrades_recents_wp():
@@ -149,7 +115,7 @@ def obtenir_entrades_recents_wp():
         for estat in ("publish", "draft"):
             r = requests.get(
                 f"{WP_BASE_URL}/posts",
-                params={"per_page": 40, "status": estat},
+                params={"per_page": 45, "status": estat},
                 auth=WP_AUTH,
                 timeout=15
             )
@@ -166,24 +132,64 @@ def obtenir_entrades_recents_wp():
     return entrades
 
 
-def extreure_text_pdf(dades_bytes):
+def validar_imatge(dades_bytes, nom_referencia=""):
+    if not dades_bytes or len(dades_bytes) < 15 * 1024:
+        return None
+    nom_low = (nom_referencia or "").lower()
+    if any(p in nom_low for p in PARAULES_IMATGE_IGNORAR):
+        return None
+    try:
+        img = Image.open(io.BytesIO(dades_bytes))
+        ample, alt = img.size
+        if ample < 350 or alt < 250:
+            return None
+        # Descartar bàners horitzontals estrets de signatura/capçalera o tires verticals
+        ratio = ample / float(alt)
+        if ratio > 3.2 or ratio < 0.30:
+            return None
+
+        format_img = (img.format or "").upper()
+        # Convertir CMYK o formats exòtics (MPO, etc.) a JPEG RGB estàndard per a WordPress
+        if img.mode not in ("RGB", "RGBA") or format_img not in ("JPEG", "PNG", "WEBP"):
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=88)
+            dades_bytes = buf.getvalue()
+            ext, mime = "jpg", "image/jpeg"
+        else:
+            ext_map = {"JPEG": ("jpg", "image/jpeg"), "PNG": ("png", "image/png"), "WEBP": ("webp", "image/webp")}
+            ext, mime = ext_map[format_img]
+
+        return {"bytes": dades_bytes, "ext": ext, "mime": mime, "ample": ample, "alt": alt}
+    except Exception:
+        return None
+
+
+def extreure_pdf_i_imatges(dades_bytes):
+    textos = []
+    imatges = []
     try:
         reader = PdfReader(io.BytesIO(dades_bytes))
-        textos = []
         for page in reader.pages[:12]:
             t = page.extract_text() or ""
             if t.strip():
                 textos.append(t.strip())
-        return "\n\n".join(textos)
+            try:
+                for img_file in getattr(page, "images", []):
+                    img_ok = validar_imatge(img_file.data, getattr(img_file, "name", ""))
+                    if img_ok:
+                        imatges.append(img_ok)
+            except Exception:
+                pass
     except Exception as e:
         print(f"Avís llegint PDF: {e}")
-        return ""
+    return "\n\n".join(textos), imatges
 
 
-def extreure_text_docx(dades_bytes):
+def extreure_docx_i_imatges(dades_bytes):
+    blocs = []
+    imatges = []
     try:
         doc = Document(io.BytesIO(dades_bytes))
-        blocs = []
         for p in doc.paragraphs:
             if p.text.strip():
                 blocs.append(p.text.strip())
@@ -192,28 +198,50 @@ def extreure_text_docx(dades_bytes):
                 celles = [c.text.strip() for c in row.cells if c.text.strip()]
                 if celles:
                     blocs.append(" | ".join(celles))
-        return "\n".join(blocs)
     except Exception as e:
-        print(f"Avís llegint DOCX: {e}")
-        return ""
+        print(f"Avís llegint text DOCX: {e}")
 
-
-def validar_imatge(dades_bytes):
-    if not dades_bytes or len(dades_bytes) < 30 * 1024:
-        return None
     try:
-        img = Image.open(io.BytesIO(dades_bytes))
-        ample, alt = img.size
-        format_img = (img.format or "").upper()
-        if ample < 500 or alt < 250:
-            return None
-        if format_img not in ("JPEG", "PNG", "WEBP"):
-            return None
-        ext_map = {"JPEG": ("jpg", "image/jpeg"), "PNG": ("png", "image/png"), "WEBP": ("webp", "image/webp")}
-        ext, mime = ext_map[format_img]
-        return {"bytes": dades_bytes, "ext": ext, "mime": mime, "ample": ample, "alt": alt}
-    except Exception:
-        return None
+        with zipfile.ZipFile(io.BytesIO(dades_bytes)) as zf:
+            for nom in zf.namelist():
+                if nom.startswith("word/media/"):
+                    img_ok = validar_imatge(zf.read(nom), nom)
+                    if img_ok:
+                        imatges.append(img_ok)
+    except Exception as e:
+        print(f"Avís extraient imatges DOCX: {e}")
+
+    return "\n".join(blocs), imatges
+
+
+def extreure_imatges_html(html_body):
+    imatges = []
+    if not html_body:
+        return imatges
+    soup = BeautifulSoup(html_body, "html.parser")
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    }
+    urls_vistes = set()
+    for img_tag in soup.find_all("img", src=True):
+        src = img_tag["src"].strip()
+        if not src.startswith(("http://", "https://")) or src in urls_vistes:
+            continue
+        urls_vistes.add(src)
+        alt_text = img_tag.get("alt", "")
+        if any(p in f"{src} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
+            continue
+        try:
+            r = requests.get(src, headers=headers, timeout=12)
+            if r.status_code == 200:
+                img_ok = validar_imatge(r.content, src)
+                if img_ok:
+                    imatges.append(img_ok)
+        except Exception:
+            pass
+        if len(imatges) >= 3:
+            break
+    return imatges
 
 
 def extreure_enllacos_utils(html_body, text_body):
@@ -253,29 +281,49 @@ def llegir_enllac_nota_premsa(url):
     try:
         r = requests.get(url, headers=headers, timeout=15)
         if r.status_code != 200:
-            return "", None
+            return "", []
         soup = BeautifulSoup(r.text, "html.parser")
+        imatges_web = []
 
-        img_valida = None
+        # 1) og:image
         og_img = soup.find("meta", property="og:image")
         if og_img and og_img.get("content"):
             img_url = urljoin(url, og_img["content"].strip())
             try:
                 r_img = requests.get(img_url, headers=headers, timeout=12)
                 if r_img.status_code == 200:
-                    img_valida = validar_imatge(r_img.content)
+                    img_ok = validar_imatge(r_img.content, img_url)
+                    if img_ok:
+                        imatges_web.append(img_ok)
             except Exception:
                 pass
 
         for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
             tag.decompose()
         contenidor = soup.find("main") or soup.find("article") or soup.body or soup
+
+        # 2) Imatges dins el cos de la notícia web si no n'hi havia a og:image
+        if not imatges_web:
+            for img_tag in contenidor.find_all("img", src=True)[:5]:
+                img_url = urljoin(url, img_tag["src"].strip())
+                if not img_url.startswith(("http://", "https://")):
+                    continue
+                try:
+                    r_img = requests.get(img_url, headers=headers, timeout=10)
+                    if r_img.status_code == 200:
+                        img_ok = validar_imatge(r_img.content, img_url)
+                        if img_ok:
+                            imatges_web.append(img_ok)
+                            break
+                except Exception:
+                    pass
+
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
-        return "\n".join(linies)[:7000], img_valida
+        return "\n".join(linies)[:7000], imatges_web
     except Exception as e:
         print(f"Avís llegint enllaç {url}: {e}")
-        return "", None
+        return "", []
 
 
 def parsejar_correu(raw_bytes):
@@ -308,7 +356,8 @@ def parsejar_correu(raw_bytes):
             charset = part.get_content_charset() or "utf-8"
             text_html.append(payload.decode(charset, errors="replace"))
         elif content_type == "application/pdf" or filename_low.endswith(".pdf"):
-            txt_pdf = extreure_text_pdf(payload)
+            txt_pdf, imgs_pdf = extreure_pdf_i_imatges(payload)
+            imatges_candidates.extend(imgs_pdf)
             if len(txt_pdf.strip()) >= 80:
                 adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf[:9000]}")
             else:
@@ -317,11 +366,12 @@ def parsejar_correu(raw_bytes):
             content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             or filename_low.endswith(".docx")
         ):
-            txt_doc = extreure_text_docx(payload)
+            txt_doc, imgs_doc = extreure_docx_i_imatges(payload)
+            imatges_candidates.extend(imgs_doc)
             if txt_doc.strip():
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:9000]}")
         elif content_type.startswith("image/") or filename_low.endswith((".jpg", ".jpeg", ".png", ".webp")):
-            img_ok = validar_imatge(payload)
+            img_ok = validar_imatge(payload, filename)
             if img_ok:
                 imatges_candidates.append(img_ok)
 
@@ -331,18 +381,26 @@ def parsejar_correu(raw_bytes):
         soup = BeautifulSoup(cos_html, "html.parser")
         cos_text = soup.get_text(separator="\n", strip=True)
 
+    # Cercar imatges enllaçades dins l'HTML del correu si no n'hi havia d'adjuntes
+    if not imatges_candidates and cos_html:
+        imatges_candidates.extend(extreure_imatges_html(cos_html))
+
     enllacos = extreure_enllacos_utils(cos_html, cos_text)
     textos_web = []
     for u in enllacos:
         print(f"  Llegint enllaç extern del correu: {u}")
-        txt_web, img_web = llegir_enllac_nota_premsa(u)
+        txt_web, imgs_web = llegir_enllac_nota_premsa(u)
         if txt_web:
             textos_web.append(f"--- CONTINGUT ENLLAÇ ({u}) ---\n{txt_web}")
-        if img_web and not imatges_candidates:
-            imatges_candidates.append(img_web)
+        if imgs_web and not imatges_candidates:
+            imatges_candidates.extend(imgs_web)
 
     imatges_candidates.sort(key=lambda x: x["ample"] * x["alt"], reverse=True)
     millor_imatge = imatges_candidates[0] if imatges_candidates else None
+    if millor_imatge:
+        print(f"  Imatge vàlida detectada: {millor_imatge['ample']}x{millor_imatge['alt']} px ({millor_imatge['mime']})")
+    else:
+        print("  Cap imatge vàlida detectada en aquest correu (es publicarà neta sense imatge).")
 
     return {
         "message_id": message_id,
@@ -368,7 +426,7 @@ def processar_amb_gemini(correu, entrades_existents_wp):
         f"{correu['textos_web']}"
     ).strip()
 
-    entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:50])
+    entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
 
     prompt_sistema = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
@@ -390,7 +448,7 @@ Si el correu SÍ és una notícia cultural vàlida i NO duplicada de Mallorca (`
 - Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions i títols d'obres sense traduir-los ni adaptar-los.
 - Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a persones clau, municipis o espais culturals de Mallorca i dates rellevants.
 - Densitat de paraula clau: Defineix una "frase_clau" de 2 a 4 paraules i assegura't que apareix de forma natural al "titol", al primer paràgraf (<p>), unes 2 vegades més al llarg del cos i dins de la "metadescripcio".
-- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda (dates, hores, ubicació, preus), extreu-la i col·loca-la al final en format de lista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si NO és un esdeveniment amb dades d'agenda, omet aquesta secció.
+- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda (dates, hores, ubicació, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si NO és un esdeveniment amb dades d'agenda, omet aquesta secció.
 - Sense blocs interns: NO afegeixis propostes de titulars, ni línia <hr>, ni posts per a xarxes socials dins del cos de l'article.
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 
@@ -466,8 +524,10 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt):
             )
             print(f"  Imatge pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
             return media_id
+        else:
+            print(f"  Error pujant imatge a WordPress (HTTP {r.status_code}): {r.text[:250]}")
     except Exception as e:
-        print(f"Avís pujant imatge a WordPress: {e}")
+        print(f"  Avís pujant imatge a WordPress: {e}")
     return None
 
 
@@ -559,8 +619,8 @@ def crear_entrada_wordpress(article, imatge_dict):
 
 
 def executar_lector():
-    registre = carregar_registre_processats()
-    set_ids = set(registre["ids"])
+    ids_processats = carregar_registre_processats()
+    set_ids = set(ids_processats)
     entrades_wp = obtenir_entrades_recents_wp()
 
     data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
@@ -595,14 +655,7 @@ def executar_lector():
             continue
 
         assumpte_prev = decodificar_capcalera(msg_hdr.get("Subject"))
-        assumpte_norm = normalitzar_assumpte(assumpte_prev)
         print(f"\nAnalitzant nou correu: {assumpte_prev}")
-
-        if es_correu_duplicat(assumpte_norm, "", registre):
-            print("  -> Descartat per duplicat d'assumpte (ja processat anteriorment).")
-            registre["ids"].append(msg_id)
-            set_ids.add(msg_id)
-            continue
 
         _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
         if not msg_data or not msg_data[0]:
@@ -612,15 +665,6 @@ def executar_lector():
         if not correu["message_id"]:
             correu["message_id"] = msg_id
 
-        empremta = calcular_empremta(correu)
-        if es_correu_duplicat(assumpte_norm, empremta, registre):
-            print("  -> Descartat per duplicat de contingut (ja processat anteriorment).")
-            registre["ids"].append(msg_id)
-            set_ids.add(msg_id)
-            if assumpte_norm:
-                registre["assumptes"].append(assumpte_norm)
-            continue
-
         try:
             resultat = processar_amb_gemini(correu, entrades_wp)
             if resultat.get("es_noticia_cultural_mallorca"):
@@ -629,19 +673,15 @@ def executar_lector():
             else:
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
 
-            registre["ids"].append(msg_id)
+            ids_processats.append(msg_id)
             set_ids.add(msg_id)
-            if assumpte_norm:
-                registre["assumptes"].append(assumpte_norm)
-            if empremta:
-                registre["empremtes"].append(empremta)
             comptador_nous += 1
             time.sleep(2)
         except Exception as e:
             print(f"  Error processant correu '{assumpte_prev}': {e}")
 
     mail.logout()
-    desar_registre_processats(registre)
+    desar_registre_processats(ids_processats)
     print(f"\nRevisió completada. Correus nous processats en aquesta tanda: {comptador_nous}")
 
 
