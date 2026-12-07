@@ -55,7 +55,8 @@ PARAULES_ENLLAC_IGNORAR = (
 PARAULES_IMATGE_IGNORAR = (
     "logo", "icon", "icono", "facebook", "instagram", "twitter", "youtube",
     "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
-    "footer", "header", "capcalera", "cabecera", "pie", "peu", "escudo", "escut"
+    "footer", "header", "capcalera", "cabecera", "pie", "peu", "escudo", "escut",
+    "banner", "franja", "separador", "divider", "bullet", "fletxa", "flecha", "arrow"
 )
 
 
@@ -191,6 +192,11 @@ def validar_imatge(dades_bytes, nom_referencia=""):
         if ratio > 3.5 or ratio < 0.28:
             return None
 
+        # Descartar gràfics geomètrics plans o franges de plantilla (menys de 18 colors reals)
+        thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
+        if thumb_colors is not None and len(thumb_colors) < 18:
+            return None
+
         if img.width > 1800 or img.height > 1800:
             img.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
             ample, alt = img.size
@@ -219,7 +225,7 @@ def validar_imatge(dades_bytes, nom_referencia=""):
 
 
 def _url_imatge_de_tag(img_tag, base_url=""):
-    for attr in ("data-src", "data-lazy-src", "data-original", "data-full-url", "src"):
+    for attr in ("data-src", "data-lazy-src", "data-lazy", "data-original", "data-full-url", "src"):
         val = (img_tag.get(attr) or "").strip()
         if val and not val.startswith("data:"):
             return urljoin(base_url, val) if base_url else val
@@ -237,8 +243,11 @@ def _descarregar_imatge_url(url, headers):
     if not url or not url.startswith(("http://", "https://")):
         return None
     try:
-        r = requests.get(url, headers=headers, timeout=12)
+        r = requests.get(url, headers=headers, timeout=14)
         if r.status_code == 200:
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            if ctype and not (ctype.startswith("image/") or "octet-stream" in ctype):
+                return None
             return validar_imatge(r.content, url)
     except Exception:
         pass
@@ -323,7 +332,7 @@ def extreure_imatges_html(html_body):
         if img_ok:
             print(f"  [IMG HTML] Trobada: {u[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
             imatges.append(img_ok)
-        if len(imatges) >= 3:
+        if len(imatges) >= 2:
             break
     return imatges
 
@@ -359,45 +368,74 @@ def extreure_enllacos_utils(html_body, text_body):
 
 
 def llegir_enllac_nota_premsa(url):
-    headers = {"User-Agent": BROWSER_UA}
+    headers = {"User-Agent": BROWSER_UA, "Referer": url}
     try:
-        r = requests.get(url, headers=headers, timeout=15)
+        r = requests.get(url, headers=headers, timeout=18)
         if r.status_code != 200:
             return "", []
         soup = BeautifulSoup(r.text, "html.parser")
         imatges_web = []
+        vistos_hash = set()
 
+        def afegir_si_valida(img_url, origen):
+            if not img_url or len(imatges_web) >= 2:
+                return
+            img_ok = _descarregar_imatge_url(img_url, headers)
+            if img_ok and img_ok["hash"] not in vistos_hash:
+                vistos_hash.add(img_ok["hash"])
+                print(f"  [{origen}] Trobada: {img_url[:85]} ({img_ok['ample']}x{img_ok['alt']} px)")
+                imatges_web.append(img_ok)
+
+        # 1. Meta tags de portada (si no són logos genèrics)
         for prop in (("property", "og:image"), ("name", "twitter:image")):
             meta_img = soup.find("meta", attrs={prop[0]: prop[1]})
             if meta_img and meta_img.get("content"):
-                img_url = urljoin(url, meta_img["content"].strip())
-                img_ok = _descarregar_imatge_url(img_url, headers)
-                if img_ok:
-                    print(f"  [IMG WEB meta] Trobada: {img_url[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
-                    imatges_web.append(img_ok)
-                    break
+                afegir_si_valida(urljoin(url, meta_img["content"].strip()), "IMG WEB meta")
 
+        # 2. Netejar capçaleres, peus i barres laterals (ex: banners de 'Ple en directe' o 'Cercador')
         for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
             tag.decompose()
-        contenidor = soup.find("main") or soup.find("article") or soup.body or soup
+        for lateral in soup.select("[class*='sidebar'], [class*='lateral'], [id*='sidebar'], [class*='social']"):
+            lateral.decompose()
 
-        if not imatges_web:
-            candidates_web = []
-            for a_tag in contenidor.find_all("a", href=True):
-                href = urljoin(url, a_tag["href"].strip())
-                if href.lower().split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
+        # Prioritzar el contenidor específic de la notícia (Liferay asset-publisher, WordPress, article...)
+        contenidor = (
+            soup.select_one(".asset-content, .journal-content-article, .entry-content, .post-content, article")
+            or soup.find("main")
+            or soup.body
+            or soup
+        )
+
+        # 3. Buscar imatges dins del carrusel / galeria / cos de la notícia
+        candidates_web = []
+        for img_tag in contenidor.find_all("img"):
+            u = _url_imatge_de_tag(img_tag, base_url=url)
+            alt_text = img_tag.get("alt", "")
+            if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
+                candidates_web.append(u)
+
+        for a_tag in contenidor.find_all("a", href=True):
+            href = urljoin(url, a_tag["href"].strip())
+            low = href.lower().split("?")[0]
+            if low.endswith((".jpg", ".jpeg", ".png", ".webp")) or "/documents/" in low:
+                if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
                     candidates_web.append(href)
-            for img_tag in contenidor.find_all("img"):
-                u = _url_imatge_de_tag(img_tag, base_url=url)
-                if u:
-                    candidates_web.append(u)
 
-            for u in candidates_web[:8]:
-                img_ok = _descarregar_imatge_url(u, headers)
-                if img_ok:
-                    print(f"  [IMG WEB cos] Trobada: {u[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
-                    imatges_web.append(img_ok)
-                    break
+        for elem_bg in contenidor.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
+            m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
+            if m_bg and m_bg.group(1):
+                u_bg = urljoin(url, m_bg.group(1).strip())
+                if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
+                    candidates_web.append(u_bg)
+
+        urls_vistes = set()
+        for u in candidates_web:
+            if u in urls_vistes:
+                continue
+            urls_vistes.add(u)
+            afegir_si_valida(u, "IMG WEB carrusel/cos")
+            if len(imatges_web) >= 2:
+                break
 
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
@@ -418,7 +456,7 @@ def parsejar_correu(raw_bytes):
     text_html = []
     adjunts_text = []
     pdfs_escanejats = []
-    imatges_candidates = []
+    imatges_adjunts = []
 
     for part in msg.walk():
         if part.is_multipart():
@@ -438,7 +476,7 @@ def parsejar_correu(raw_bytes):
             text_html.append(payload.decode(charset, errors="replace"))
         elif content_type == "application/pdf" or filename_low.endswith(".pdf"):
             txt_pdf, imgs_pdf = extreure_pdf_i_imatges(payload)
-            imatges_candidates.extend(imgs_pdf)
+            imatges_adjunts.extend(imgs_pdf)
             if len(txt_pdf.strip()) >= 80:
                 adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf[:9000]}")
             else:
@@ -448,14 +486,14 @@ def parsejar_correu(raw_bytes):
             or filename_low.endswith(".docx")
         ):
             txt_doc, imgs_doc = extreure_docx_i_imatges(payload)
-            imatges_candidates.extend(imgs_doc)
+            imatges_adjunts.extend(imgs_doc)
             if txt_doc.strip():
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:9000]}")
         else:
             img_ok = validar_imatge(payload, filename)
             if img_ok:
                 print(f"  [IMG ADJUNT] Trobada: '{filename or content_type}' ({img_ok['ample']}x{img_ok['alt']} px)")
-                imatges_candidates.append(img_ok)
+                imatges_adjunts.append(img_ok)
 
     cos_text = "\n".join(text_pla).strip()
     cos_html = "\n".join(text_html).strip()
@@ -463,27 +501,32 @@ def parsejar_correu(raw_bytes):
         soup = BeautifulSoup(cos_html, "html.parser")
         cos_text = soup.get_text(separator="\n", strip=True)
 
-    if not imatges_candidates and cos_html:
-        imatges_candidates.extend(extreure_imatges_html(cos_html))
-
     enllacos = extreure_enllacos_utils(cos_html, cos_text)
     textos_web = []
+    imatges_web = []
     for u in enllacos:
         print(f"  Llegint enllaç extern del correu: {u}")
         txt_web, imgs_web = llegir_enllac_nota_premsa(u)
         if txt_web:
             textos_web.append(f"--- CONTINGUT ENLLAÇ ({u}) ---\n{txt_web}")
-        if imgs_web and not imatges_candidates:
-            imatges_candidates.extend(imgs_web)
+        if imgs_web:
+            imatges_web.extend(imgs_web)
+
+    # Prioritat: 1) Adjunts directes, 2) Fotos del web/carrusel enllaçat, 3) Imatges incrustades a l'HTML del correu
+    imatges_html = []
+    if not imatges_adjunts and not imatges_web and cos_html:
+        imatges_html.extend(extreure_imatges_html(cos_html))
+
+    imatges_adjunts.sort(key=lambda x: (x["ample"] >= x["alt"], x["ample"] * x["alt"]), reverse=True)
+    candidates_ordenades = imatges_adjunts + imatges_web + imatges_html
 
     uniques = []
     vistos_hash = set()
-    for im in imatges_candidates:
+    for im in candidates_ordenades:
         if im["hash"] not in vistos_hash:
             vistos_hash.add(im["hash"])
             uniques.append(im)
 
-    uniques.sort(key=lambda x: (x["ample"] >= x["alt"], x["ample"] * x["alt"]), reverse=True)
     imatges_finals = uniques[:2]
 
     if imatges_finals:
@@ -553,11 +596,11 @@ Si el correu SÍ és una notícia cultural vàlida i NO duplicada (`"es_noticia_
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - Camps d'esdeveniment (ACF) — MOLT IMPORTANT:
   * PROHIBIT copiar mai "CAPCALERA_ENVIAMENT_EMAIL_IGNORAR_PER_AGENDA" ni la data/hora d'enviament del correu.
-  * Només si el cos de la nota o cartell indica expressament la data de l'acte o estrena, omple:
+  * Només si el cos de la nota o cartell indica expressament la data d'un acte futur o estrena, omple:
     - "esdeveniment_data_iso": data d'inici de l'acte en format exacte "YYYY-MM-DD" (ex: "2026-12-15"). Si és un rang de dies ("Del 12 al 14 de desembre de 2026"), posa el primer dia ("2026-12-12"). Si no hi ha data d'acte, deixa "".
     - "esdeveniment_hora_iso": hora de l'acte en format 24h "HH:MM:SS" (ex: "20:00:00" o "19:30:00"). Si no hi figura hora concreta al text, deixa "".
     - "esdeveniment_lloc": espai i municipi (ex: "Teatre Principal, Palma" o plataforma, o "" si no hi figura).
-  * Si és un llibre, disc o notícia general sense data d'acte, deixa TOTS AQUESTS CAMPS BUITS ("").
+  * Si és una crònica d'un acte ja celebrat, un llibre, un disc o una notícia general sense data d'agenda futura, deixa TOTS AQUESTS CAMPS BUITS ("").
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
 {{
