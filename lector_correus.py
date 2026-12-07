@@ -49,7 +49,14 @@ DOMINIS_ENLLAC_IGNORAR = (
 PARAULES_ENLLAC_IGNORAR = (
     "unsubscribe", "baixa", "baja", "privacidad", "privacitat", "privacy",
     "cookies", "aviso-legal", "avis-legal", "legal", "gestionar-suscripcion",
-    "proteccion-datos", "proteccio-dades"
+    "proteccion-datos", "proteccio-dades", "webversion", "view-email",
+    "ver-online", "browser", "mirror", "preferencias", "suscripcion"
+)
+
+TEXTOS_ENLLAC_IGNORAR = (
+    "haz clic aquí", "clic aquí", "fes clic aquí", "ver en el navegador",
+    "veure al navegador", "versión web", "versió web", "darse de baja",
+    "donar-se de baixa", "política de privacidad", "aviso legal"
 )
 
 PARAULES_IMATGE_IGNORAR = (
@@ -178,7 +185,7 @@ def obtenir_entrades_recents_wp():
 
 
 def validar_imatge(dades_bytes, nom_referencia=""):
-    if not dades_bytes or len(dades_bytes) < 12 * 1024:
+    if not dades_bytes or len(dades_bytes) < 8 * 1024:
         return None
     nom_low = (nom_referencia or "").lower()
     if any(p in nom_low for p in PARAULES_IMATGE_IGNORAR):
@@ -186,13 +193,14 @@ def validar_imatge(dades_bytes, nom_referencia=""):
     try:
         img = Image.open(io.BytesIO(dades_bytes))
         ample, alt = img.size
-        if ample < 320 or alt < 220:
+        # Permet portades de llibres verticals des de 180x220 px i fotos horitzontals
+        if ample < 180 or alt < 210:
             return None
         ratio = ample / float(alt)
         if ratio > 3.5 or ratio < 0.28:
             return None
 
-        # Descartar gràfics geomètrics plans o franges de plantilla (menys de 18 colors reals)
+        # Descartar gràfics geomètrics plans o botons de plantilla (menys de 18 colors reals)
         thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
         if thumb_colors is not None and len(thumb_colors) < 18:
             return None
@@ -332,7 +340,7 @@ def extreure_imatges_html(html_body):
         if img_ok:
             print(f"  [IMG HTML] Trobada: {u[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
             imatges.append(img_ok)
-        if len(imatges) >= 2:
+        if len(imatges) >= 4:
             break
     return imatges
 
@@ -343,6 +351,9 @@ def extreure_enllacos_utils(html_body, text_body):
         soup = BeautifulSoup(html_body, "html.parser")
         for a in soup.find_all("a", href=True):
             href = a["href"].strip()
+            anchor_txt = a.get_text(" ", strip=True).lower()
+            if any(t in anchor_txt for t in TEXTOS_ENLLAC_IGNORAR):
+                continue
             if href.startswith(("http://", "https://")):
                 urls.append(href)
     if text_body:
@@ -364,7 +375,7 @@ def extreure_enllacos_utils(html_body, text_body):
             continue
         vistes.add(u_clean)
         netes.append(u_clean)
-    return netes[:2]
+    return netes[:4]
 
 
 def llegir_enllac_nota_premsa(url):
@@ -386,19 +397,18 @@ def llegir_enllac_nota_premsa(url):
                 print(f"  [{origen}] Trobada: {img_url[:85]} ({img_ok['ample']}x{img_ok['alt']} px)")
                 imatges_web.append(img_ok)
 
-        # 1. Meta tags de portada (si no són logos genèrics)
+        # 1. Meta tags de portada (fitxes de llibre, notes de premsa...)
         for prop in (("property", "og:image"), ("name", "twitter:image")):
             meta_img = soup.find("meta", attrs={prop[0]: prop[1]})
             if meta_img and meta_img.get("content"):
                 afegir_si_valida(urljoin(url, meta_img["content"].strip()), "IMG WEB meta")
 
-        # 2. Netejar capçaleres, peus i barres laterals (ex: banners de 'Ple en directe' o 'Cercador')
+        # 2. Netejar capçaleres, peus i barres laterals
         for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
             tag.decompose()
         for lateral in soup.select("[class*='sidebar'], [class*='lateral'], [id*='sidebar'], [class*='social']"):
             lateral.decompose()
 
-        # Prioritzar el contenidor específic de la notícia (Liferay asset-publisher, WordPress, article...)
         contenidor = (
             soup.select_one(".asset-content, .journal-content-article, .entry-content, .post-content, article")
             or soup.find("main")
@@ -406,7 +416,7 @@ def llegir_enllac_nota_premsa(url):
             or soup
         )
 
-        # 3. Buscar imatges dins del carrusel / galeria / cos de la notícia
+        # 3. Buscar imatges dins del carrusel / galeria / fitxa
         candidates_web = []
         for img_tag in contenidor.find_all("img"):
             u = _url_imatge_de_tag(img_tag, base_url=url)
@@ -439,7 +449,7 @@ def llegir_enllac_nota_premsa(url):
 
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
-        return "\n".join(linies)[:7000], imatges_web
+        return "\n".join(linies)[:4500], imatges_web
     except Exception as e:
         print(f"Avís llegint enllaç {url}: {e}")
         return "", []
@@ -512,12 +522,14 @@ def parsejar_correu(raw_bytes):
         if imgs_web:
             imatges_web.extend(imgs_web)
 
-    # Prioritat: 1) Adjunts directes, 2) Fotos del web/carrusel enllaçat, 3) Imatges incrustades a l'HTML del correu
     imatges_html = []
-    if not imatges_adjunts and not imatges_web and cos_html:
+    if not imatges_adjunts and cos_html:
         imatges_html.extend(extreure_imatges_html(cos_html))
 
     imatges_adjunts.sort(key=lambda x: (x["ample"] >= x["alt"], x["ample"] * x["alt"]), reverse=True)
+    imatges_web.sort(key=lambda x: x["ample"] * x["alt"], reverse=True)
+    imatges_html.sort(key=lambda x: x["ample"] * x["alt"], reverse=True)
+
     candidates_ordenades = imatges_adjunts + imatges_web + imatges_html
 
     uniques = []
@@ -541,7 +553,7 @@ def parsejar_correu(raw_bytes):
         "data": data_str,
         "cos_text": cos_text[:6000],
         "adjunts_text": "\n\n".join(adjunts_text),
-        "textos_web": "\n\n".join(textos_web),
+        "textos_web": "\n\n".join(textos_web)[:12000],
         "enllacos": enllacos,
         "imatges": imatges_finals,
         "pdfs_escanejats": pdfs_escanejats[:1],
@@ -564,53 +576,55 @@ def processar_amb_gemini(correu, entrades_existents_wp):
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
 
 TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
-Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, enllaços o cartells).
+Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, enllaços, cartells o butlletins editorials).
 
 CRITERI GEOGRÀFIC I D'ACCÉS (MOLT IMPORTANT):
 1) ACTES PRESENCIALS (concerts, obres de teatre, exposicions, fires, xerrades o presentacions físiques):
    - Només s'accepten si tenen lloc a MALLORCA.
    - DESCARTA qualsevol acte presencial que es celebri a Madrid, Barcelona, Eivissa, Menorca, Formentera o qualsevol altre lloc fora de Mallorca.
-2) NOVETATS CULTURALS ACCESSIBLES DES DE MALLORCA (SÍ QUE S'ACCEPTEN encara que l'empresa o plataforma sigui de fora de l'illa):
-   - Publicació o llançament de LLIBRES (novetats editorials, novel·la, poesia, assaig, còmic) d'editorials de Mallorca o de fora de l'illa (Catalunya, Madrid, València, etc.), sobretot en català o castellà o d'interès cultural general.
+2) NOVETATS CULTURALS I BUTLLETINS EDITORIALS ACCESSIBLES DES DE MALLORCA (SÍ QUE S'ACCEPTEN encara que l'empresa, editorial o plataforma sigui de fora de l'illa):
+   - Publicació o llançament de LLIBRES (novetats editorials, novel·la, poesia, assaig, còmic) d'editorials de Mallorca o de fora de l'illa (Planeta, Grup 62, Anagrama, Penguin, editorials independents, etc.).
+   - BUTLLETINS O SELECCIONS TEMÀTIQUES D'EDITORIALS (com ara "Planeta de Libros Actualidad" o reculls de lectures sobre un tema d'actualitat com IA, assaig polític, economia, narrativa, etc.): ACCEPTA'LS com a notícia de la categoria `"literatura"`, transformant la selecció comercial en un article periodístic de recomanacions i tendències literàries sobre els autors i els temes que aborden els llibres.
    - Estrenes de cinema, documentals o sèries a PLATAFORMES DIGITALS (Filmin, Movistar Plus+, 3Cat, IB3, Netflix, Max, Prime Video, Disney+, Apple TV+, etc.) i estrenes a sales de Mallorca.
    - Llançaments de DISCOS o senzills musicals disponibles a plataformes digitals.
    - Convocatòries, premis culturals o beques d'àmbit balear o estatal obertes a creadors de Mallorca.
 
 Descarta el correu (`"es_noticia_cultural_mallorca": false`) si es compleix qualsevol d'aquestes condicions:
-- És spam, publicitat comercial, factures, butlletins automàtics sense notícia o correus personals/administratius.
-- Tracta de política partidista, successos, esports, economia o notícies que NO són de cultura.
+- És spam no cultural, factures, notificacions bancàries/tècniques o correus personals/administratius.
+- Tracta exclusivament de política partidista, successos, esports o economia sense relació amb llibres o cultura.
 - És un acte presencial fora de Mallorca o un esdeveniment ja passat.
-- Tracta del MATEIX acte, espectacle, llibre, estrena o nota de premsa que ja figura publicat o en esborrany en aquest llistat recent d'UEP! Mallorca (compara el tema, els protagonistes, l'espai/plataforma i la data, encara que el titular o l'assumpte canviïn lleugerament):
+- Tracta del MATEIX acte, espectacle, llibre, butlletí o nota de premsa que ja figura publicat o en esborrany en aquest llistat recent d'UEP! Mallorca (compara el tema, els protagonistes, l'espai/editorial i la data, encara que el titular o l'assumpte canviïn lleugerament):
 {entrades_wp_str}
 
 TASCA 2 — REDACCIÓ PERIODÍSTICA EN CATALÀ (REGLES UEP! MALLORCA):
 Si el correu SÍ és una notícia cultural vàlida i NO duplicada (`"es_noticia_cultural_mallorca": true`), redacta la notícia en català a partir, EXCLUSIVAMENT, del material proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari:
 - Piràmide invertida i 5W al primer paràgraf (Qui, Què, Quan, On, Per què).
-- Humanitza el text perquè la lectura sigui natural i fluida. Frases curtes, dinàmiques, amb vocabulari precís i ric, sense adjectius valoratius ni llenguatge institucional/administratiu. No utilitzis la primera persona ni emetis judicis personals.
-- Base estricta: Extreu la màxima informació rellevant del text/adjunts/enllaç per crear un article complet, però NO inventis fets, NO facis suposicions i NO afegeixis dades (com preus o horaris) que no figurin al material original.
-- Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions i títols d'obres sense traduir-los ni adaptar-los.
-- Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a persones clau, municipis, editorials, plataformes o espais culturals i dates rellevants.
+- Si parteixes d'un butlletí editorial amb diversos llibres temàtics: redacta una crònica literària atractiva sobre les propostes editorials que aborden aquests temes d'actualitat, organitzant cada eix temàtic o bloc de llibres amb subtítols <h2> descriptius. Elimina qualsevol reclam comercial ("Ver libro", "Descobreix", "Compra").
+- Humanitza el text perquè la lectura sigui natural i fluida. Frases curtes, dinàmiques, amb vocabulari precís i ric, sense adjectius valoratius ni llenguatge institucional/publicitari. No utilitzis la primera persona ni emetis judicis personals.
+- Base estricta: Extreu la màxima informació rellevant del text/adjunts/enllaç per crear un article complet, però NO inventis fets, NO facis suposicions i NO afegeixis dades que no figurin al material original.
+- Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions, editorials i títols d'obres sense traduir-los ni adaptar-los (ex: mantén títols com *Sin respeto* o *El imperio de la IA* en el seu idioma original).
+- Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a autors, títols destacats, municipis, editorials, plataformes o espais culturals i dates rellevants.
 - Densitat de paraula clau: Defineix una "frase_clau" de 2 a 4 paraules i assegura't que apareix de forma natural al "titol", al primer paràgraf (<p>), unes 2 vegades més al llarg del cos i dins de la "metadescripcio".
-- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial sense acte d'agenda, omet aquesta secció.
+- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial o butlletí de llibres sense acte d'agenda, omet aquesta secció.
 - Sense blocs interns: NO afegeixis propostes de titulars, ni línia <hr>, ni posts per a xarxes socials dins del cos de l'article.
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - Camps d'esdeveniment (ACF) — MOLT IMPORTANT:
   * PROHIBIT copiar mai "CAPCALERA_ENVIAMENT_EMAIL_IGNORAR_PER_AGENDA" ni la data/hora d'enviament del correu.
   * Només si el cos de la nota o cartell indica expressament la data d'un acte futur o estrena, omple:
-    - "esdeveniment_data_iso": data d'inici de l'acte en format exacte "YYYY-MM-DD" (ex: "2026-12-15"). Si és un rang de dies ("Del 12 al 14 de desembre de 2026"), posa el primer dia ("2026-12-12"). Si no hi ha data d'acte, deixa "".
-    - "esdeveniment_hora_iso": hora de l'acte en format 24h "HH:MM:SS" (ex: "20:00:00" o "19:30:00"). Si no hi figura hora concreta al text, deixa "".
+    - "esdeveniment_data_iso": data d'inici de l'acte en format exacte "YYYY-MM-DD" (ex: "2026-12-15"). Si no hi ha data d'acte, deixa "".
+    - "esdeveniment_hora_iso": hora de l'acte en format 24h "HH:MM:SS" (ex: "20:00:00"). Si no hi figura hora concreta al text, deixa "".
     - "esdeveniment_lloc": espai i municipi (ex: "Teatre Principal, Palma" o plataforma, o "" si no hi figura).
-  * Si és una crònica d'un acte ja celebrat, un llibre, un disc o una notícia general sense data d'agenda futura, deixa TOTS AQUESTS CAMPS BUITS ("").
+  * Si és un llibre, un butlletí editorial, un disc o una notícia general sense data d'agenda futura, deixa TOTS AQUESTS CAMPS BUITS ("").
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
 {{
   "es_noticia_cultural_mallorca": true,
   "motiu_descart": "",
-  "categoria_slug": "cultura",
+  "categoria_slug": "literatura",
   "titol": "Titular periodístic o SEO atractiu de màxim 60 caràcters",
   "frase_clau": "Frase clau objectiu SEO de 2 a 4 paraules",
   "metadescripcio": "Meta descripció SEO de màxim 140 caràcters que inclogui la frase_clau",
-  "etiquetes": ["Cultura", "Mallorca", "Palma"],
+  "etiquetes": ["Literatura", "Llibres", "Cultura"],
   "esdeveniment_data_iso": "",
   "esdeveniment_hora_iso": "",
   "esdeveniment_lloc": "",
