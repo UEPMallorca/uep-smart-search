@@ -17,8 +17,7 @@ from google.genai import types
 HORES_ENRERE_POSTS = 36
 MAX_POSTS_PER_TANDA = 4
 FITXER_REGISTRE_XARXES = "xarxes_publicades.json"
-MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-flash", "gemini-2.5-flash"]
-
+MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 SITE_URL = "https://uepmallorca.app"
 FEED_URL = f"{SITE_URL}/feed/"
 SITEMAP_URL = f"{SITE_URL}/post-sitemap.xml"
