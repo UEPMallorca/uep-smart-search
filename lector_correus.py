@@ -8,13 +8,14 @@ import zipfile
 import imaplib
 import email
 from email.header import decode_header
-from urllib.parse import urljoin
+from email.utils import parseaddr
+from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
 from datetime import datetime, timedelta
 import requests
 from bs4 import BeautifulSoup
 from pypdf import PdfReader
 from docx import Document
-from PIL import Image
+from PIL import Image, ImageFilter, ImageEnhance
 from google import genai
 from google.genai import types
 
@@ -24,6 +25,7 @@ DIES_ENRERE_CORREUS = 2
 FITXER_REGISTRE = "correus_processats.json"
 MAX_CORREUS_PER_EXECUCIO = 20
 IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
+MAX_MIDA_IMATGE_PX = 1200
 # --------------------
 
 MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-flash", "gemini-2.5-flash"]
@@ -46,6 +48,13 @@ DOMINIS_ENLLAC_IGNORAR = (
     "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com"
 )
 
+DOMINIS_CORREU_GENERIC = (
+    "gmail.com", "googlemail.com", "hotmail.com", "hotmail.es", "outlook.com",
+    "outlook.es", "live.com", "msn.com", "yahoo.com", "yahoo.es", "icloud.com",
+    "me.com", "mac.com", "telefonica.net", "ono.com", "orange.es", "vodafone.es",
+    "movistar.es", "proton.me", "protonmail.com", "gmx.es", "gmx.com", "aol.com", "zoho.com"
+)
+
 PARAULES_ENLLAC_IGNORAR = (
     "unsubscribe", "baixa", "baja", "privacidad", "privacitat", "privacy",
     "cookies", "aviso-legal", "avis-legal", "legal", "gestionar-suscripcion",
@@ -59,6 +68,12 @@ TEXTOS_ENLLAC_IGNORAR = (
     "donar-se de baixa", "política de privacidad", "aviso legal"
 )
 
+TEXTOS_ENLLAC_PRIORITARIS = (
+    "ver libro", "veure llibre", "ver selección", "veure selecció",
+    "más información", "més informació", "aquí", "nota de prensa", "nota de premsa",
+    "web", "pàgina web", "sitio web", "entrades", "entradas"
+)
+
 PARAULES_IMATGE_IGNORAR = (
     "logo", "icon", "icono", "facebook", "instagram", "twitter", "youtube",
     "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
@@ -66,11 +81,51 @@ PARAULES_IMATGE_IGNORAR = (
     "banner", "franja", "separador", "divider", "bullet", "fletxa", "flecha", "arrow"
 )
 
+PARAMETRES_RASTREIG = {
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "mc_cid", "mc_eid", "fbclid", "gclid", "_hsenc", "_hsmi"
+}
+
 
 def normalitzar_toponim_palma(text):
     if not text:
         return text
     return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
+
+
+def netejar_url_tracking(url):
+    if not url:
+        return ""
+    try:
+        parsed = urlparse(url.strip())
+        query_neta = [
+            (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if k.lower() not in PARAMETRES_RASTREIG
+        ]
+        return urlunparse((
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            parsed.params,
+            urlencode(query_neta),
+            ""
+        ))
+    except Exception:
+        return url.strip()
+
+
+def extreure_web_del_remitent(remitent_capcalera):
+    _, adreca = parseaddr(remitent_capcalera or "")
+    if "@" not in adreca:
+        return ""
+    domini = adreca.split("@", 1)[1].strip().lower()
+    if not domini or domini in DOMINIS_CORREU_GENERIC:
+        return ""
+    if any(domini.endswith(f".{gen}") for gen in DOMINIS_CORREU_GENERIC):
+        return ""
+    if domini.startswith("www."):
+        return f"https://{domini}"
+    return f"https://www.{domini}"
 
 
 def generar_amb_fallback(models, contents, config):
@@ -184,6 +239,37 @@ def obtenir_entrades_recents_wp():
     return entrades
 
 
+def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
+    """
+    Enquadra un cartell o portada vertical dins un llenç rectangular de 1200x900 px
+    amb fons difuminat de la mateixa imatge, sense retallar textos ni cares.
+    """
+    w, h = img_rgb.size
+    escala_fons = max(ample_obj / float(w), alt_obj / float(h))
+    fons = img_rgb.resize(
+        (int(w * escala_fons), int(h * escala_fons)),
+        Image.Resampling.LANCZOS
+    )
+    left = max((fons.width - ample_obj) // 2, 0)
+    top = max((fons.height - alt_obj) // 2, 0)
+    fons = fons.crop((left, top, left + ample_obj, top + alt_obj))
+    fons = fons.filter(ImageFilter.GaussianBlur(radius=28))
+    fons = ImageEnhance.Brightness(fons).enhance(0.76)
+
+    marge_v = 36
+    alt_util = alt_obj - (marge_v * 2)
+    escala_davant = min(alt_util / float(h), (ample_obj - 80) / float(w))
+    davant = img_rgb.resize(
+        (int(w * escala_davant), int(h * escala_davant)),
+        Image.Resampling.LANCZOS
+    )
+
+    pos_x = (ample_obj - davant.width) // 2
+    pos_y = (alt_obj - davant.height) // 2
+    fons.paste(davant, (pos_x, pos_y))
+    return fons
+
+
 def validar_imatge(dades_bytes, nom_referencia=""):
     if not dades_bytes or len(dades_bytes) < 8 * 1024:
         return None
@@ -192,40 +278,50 @@ def validar_imatge(dades_bytes, nom_referencia=""):
         return None
     try:
         img = Image.open(io.BytesIO(dades_bytes))
-        ample, alt = img.size
-        # Permet portades de llibres verticals des de 180x220 px i fotos horitzontals
-        if ample < 180 or alt < 210:
+        ample_orig, alt_orig = img.size
+        if ample_orig < 180 or alt_orig < 210:
             return None
-        ratio = ample / float(alt)
-        if ratio > 3.5 or ratio < 0.28:
+        ratio = ample_orig / float(alt_orig)
+        if ratio > 2.8 or ratio < 0.28:
             return None
 
-        # Descartar gràfics geomètrics plans o botons de plantilla (menys de 18 colors reals)
+        # Descartar gràfics geomètrics plans o botons de plantilla
         thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
         if thumb_colors is not None and len(thumb_colors) < 18:
             return None
 
-        if img.width > 1800 or img.height > 1800:
-            img.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
-            ample, alt = img.size
+        era_horitzontal_o_quadrada = ratio >= 0.88
 
-        buf = io.BytesIO()
-        if img.mode == "RGBA":
-            img.save(buf, format="PNG", optimize=True)
-            dades_bytes = buf.getvalue()
-            ext, mime = "png", "image/png"
+        if img.mode in ("RGBA", "LA", "P"):
+            fons_blanc = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            fons_blanc.paste(rgba, mask=rgba.split()[3])
+            img_rgb = fons_blanc
         else:
-            img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
-            dades_bytes = buf.getvalue()
-            ext, mime = "jpg", "image/jpeg"
+            img_rgb = img.convert("RGB")
 
-        digest = hashlib.md5(dades_bytes).hexdigest()
+        if ratio < 0.85:
+            # Cartell o portada vertical -> enquadrat rectangular net de 1200x900 px
+            img_final = _convertir_vertical_a_rectangular(img_rgb, ample_obj=MAX_MIDA_IMATGE_PX, alt_obj=900)
+        else:
+            # Foto rectangular o quadrada -> escalada a 1200 px màxim mantenint proporció
+            img_final = img_rgb
+            if img_final.width > MAX_MIDA_IMATGE_PX or img_final.height > MAX_MIDA_IMATGE_PX:
+                img_final.thumbnail((MAX_MIDA_IMATGE_PX, MAX_MIDA_IMATGE_PX), Image.Resampling.LANCZOS)
+
+        ample, alt = img_final.size
+        buf = io.BytesIO()
+        img_final.save(buf, format="JPEG", quality=88, optimize=True)
+        dades_finals = buf.getvalue()
+
+        digest = hashlib.md5(dades_finals).hexdigest()
         return {
-            "bytes": dades_bytes,
-            "ext": ext,
-            "mime": mime,
+            "bytes": dades_finals,
+            "ext": "jpg",
+            "mime": "image/jpeg",
             "ample": ample,
             "alt": alt,
+            "nativa_horitzontal": era_horitzontal_o_quadrada,
             "hash": digest,
         }
     except Exception:
@@ -346,7 +442,7 @@ def extreure_imatges_html(html_body):
 
 
 def extreure_enllacos_utils(html_body, text_body):
-    urls = []
+    candidates = []
     if html_body:
         soup = BeautifulSoup(html_body, "html.parser")
         for a in soup.find_all("a", href=True):
@@ -355,17 +451,21 @@ def extreure_enllacos_utils(html_body, text_body):
             if any(t in anchor_txt for t in TEXTOS_ENLLAC_IGNORAR):
                 continue
             if href.startswith(("http://", "https://")):
-                urls.append(href)
+                es_prioritari = any(t in anchor_txt for t in TEXTOS_ENLLAC_PRIORITARIS)
+                candidates.append((0 if es_prioritari else 1, href))
     if text_body:
         trobades = re.findall(r"https?://[^\s<>\"'\)\]]+", text_body)
-        urls.extend(trobades)
+        for u in trobades:
+            candidates.append((2, u))
+
+    candidates.sort(key=lambda x: x[0])
 
     netes = []
     vistes = set()
-    for u in urls:
-        u_clean = u.rstrip(".,;:)")
+    for _, u in candidates:
+        u_clean = netejar_url_tracking(u.rstrip(".,;:)"))
         low = u_clean.lower()
-        if u_clean in vistes:
+        if not u_clean or u_clean in vistes:
             continue
         if any(dom in low for dom in DOMINIS_ENLLAC_IGNORAR):
             continue
@@ -397,13 +497,11 @@ def llegir_enllac_nota_premsa(url):
                 print(f"  [{origen}] Trobada: {img_url[:85]} ({img_ok['ample']}x{img_ok['alt']} px)")
                 imatges_web.append(img_ok)
 
-        # 1. Meta tags de portada (fitxes de llibre, notes de premsa...)
         for prop in (("property", "og:image"), ("name", "twitter:image")):
             meta_img = soup.find("meta", attrs={prop[0]: prop[1]})
             if meta_img and meta_img.get("content"):
                 afegir_si_valida(urljoin(url, meta_img["content"].strip()), "IMG WEB meta")
 
-        # 2. Netejar capçaleres, peus i barres laterals
         for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
             tag.decompose()
         for lateral in soup.select("[class*='sidebar'], [class*='lateral'], [id*='sidebar'], [class*='social']"):
@@ -416,7 +514,6 @@ def llegir_enllac_nota_premsa(url):
             or soup
         )
 
-        # 3. Buscar imatges dins del carrusel / galeria / fitxa
         candidates_web = []
         for img_tag in contenidor.find_all("img"):
             u = _url_imatge_de_tag(img_tag, base_url=url)
@@ -459,6 +556,7 @@ def parsejar_correu(raw_bytes):
     msg = email.message_from_bytes(raw_bytes)
     assumpte = decodificar_capcalera(msg.get("Subject"))
     remitent = decodificar_capcalera(msg.get("From"))
+    web_remitent = extreure_web_del_remitent(remitent)
     data_str = msg.get("Date", "")
     message_id = (msg.get("Message-ID") or "").strip()
 
@@ -515,6 +613,9 @@ def parsejar_correu(raw_bytes):
     textos_web = []
     imatges_web = []
     for u in enllacos:
+        parsed_u = urlparse(u)
+        if parsed_u.path in ("", "/") and not parsed_u.query:
+            continue
         print(f"  Llegint enllaç extern del correu: {u}")
         txt_web, imgs_web = llegir_enllac_nota_premsa(u)
         if txt_web:
@@ -526,9 +627,11 @@ def parsejar_correu(raw_bytes):
     if not imatges_adjunts and cos_html:
         imatges_html.extend(extreure_imatges_html(cos_html))
 
-    imatges_adjunts.sort(key=lambda x: (x["ample"] >= x["alt"], x["ample"] * x["alt"]), reverse=True)
-    imatges_web.sort(key=lambda x: x["ample"] * x["alt"], reverse=True)
-    imatges_html.sort(key=lambda x: x["ample"] * x["alt"], reverse=True)
+    # Prioritzar imatges nativament horitzontals/quadrades i més grans
+    criteri_ordre = lambda x: (x.get("nativa_horitzontal", False), x["ample"] * x["alt"])
+    imatges_adjunts.sort(key=criteri_ordre, reverse=True)
+    imatges_web.sort(key=criteri_ordre, reverse=True)
+    imatges_html.sort(key=criteri_ordre, reverse=True)
 
     candidates_ordenades = imatges_adjunts + imatges_web + imatges_html
 
@@ -550,6 +653,7 @@ def parsejar_correu(raw_bytes):
         "message_id": message_id,
         "assumpte": assumpte,
         "remitent": remitent,
+        "web_remitent": web_remitent,
         "data": data_str,
         "cos_text": cos_text[:6000],
         "adjunts_text": "\n\n".join(adjunts_text),
@@ -561,10 +665,18 @@ def parsejar_correu(raw_bytes):
 
 
 def processar_amb_gemini(correu, entrades_existents_wp):
+    enllacos_info = []
+    for u in correu.get("enllacos", []):
+        enllacos_info.append(f"- Enllaç explícit al correu: {u}")
+    if correu.get("web_remitent"):
+        enllacos_info.append(f"- Domini web del remitent: {correu['web_remitent']}")
+    bloc_enllacos = "\n".join(enllacos_info) if enllacos_info else "Cap enllaç extern detectat."
+
     material_base = (
         f"REMITENT: {correu['remitent']}\n"
         f"ASSUMPTE: {correu['assumpte']}\n"
         f"CAPCALERA_ENVIAMENT_EMAIL_IGNORAR_PER_AGENDA: {correu['data']}\n\n"
+        f"--- ENLLAÇOS I WEB DEL REMITENT ---\n{bloc_enllacos}\n\n"
         f"--- COS DEL MISSATGE ---\n{correu['cos_text']}\n\n"
         f"{correu['adjunts_text']}\n\n"
         f"{correu['textos_web']}"
@@ -596,16 +708,20 @@ Descarta el correu (`"es_noticia_cultural_mallorca": false`) si es compleix qual
 - Tracta del MATEIX acte, espectacle, llibre, butlletí o nota de premsa que ja figura publicat o en esborrany en aquest llistat recent d'UEP! Mallorca (compara el tema, els protagonistes, l'espai/editorial i la data, encara que el titular o l'assumpte canviïn lleugerament):
 {entrades_wp_str}
 
-TASCA 2 — REDACCIÓ PERIODÍSTICA EN CATALÀ (REGLES UEP! MALLORCA):
+TASCA 2 — REDACCIÓ PERIODÍSTICA I DISSENY HTML EN CATALÀ (REGLES UEP! MALLORCA):
 Si el correu SÍ és una notícia cultural vàlida i NO duplicada (`"es_noticia_cultural_mallorca": true`), redacta la notícia en català a partir, EXCLUSIVAMENT, del material proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari:
 - Piràmide invertida i 5W al primer paràgraf (Qui, Què, Quan, On, Per què).
 - Si parteixes d'un butlletí editorial amb diversos llibres temàtics: redacta una crònica literària atractiva sobre les propostes editorials que aborden aquests temes d'actualitat, organitzant cada eix temàtic o bloc de llibres amb subtítols <h2> descriptius. Elimina qualsevol reclam comercial ("Ver libro", "Descobreix", "Compra").
 - Humanitza el text perquè la lectura sigui natural i fluida. Frases curtes, dinàmiques, amb vocabulari precís i ric, sense adjectius valoratius ni llenguatge institucional/publicitari. No utilitzis la primera persona ni emetis judicis personals.
 - Base estricta: Extreu la màxima informació rellevant del text/adjunts/enllaç per crear un article complet, però NO inventis fets, NO facis suposicions i NO afegeixis dades que no figurin al material original.
-- Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions, editorials i títols d'obres sense traduir-los ni adaptar-los (ex: mantén títols com *Sin respeto* o *El imperio de la IA* en el seu idioma original).
-- Estructura HTML: Divideix el text lògicament utilitzant només subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a autors, títols destacats, municipis, editorials, plataformes o espais culturals i dates rellevants.
+- Toponímia i noms propis: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca"). Respecta els noms propis, institucions, editorials i títols d'obres sense traduir-los ni adaptar-los.
+- Estructura HTML neta i ben jerarquitzada: Divideix el text lògicament en paràgrafs curts (<p>) i subtítols <h2> descriptius (NO utilitzis H3 ni H4). Aplica negretes exclusivament amb <strong>...</strong> a autors, protagonistes, municipis, editorials, plataformes o espais culturals i dates rellevants.
+- Enllaç al web del remitent / entitat (MOLT IMPORTANT):
+  * Revisa el bloc `ENLLAÇOS I WEB DEL REMITENT`. Si hi ha un enllaç explícit del correu o un domini web corporatiu del remitent, insereix **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">text descriptiu en català</a>`) de manera natural dins del cos de la notícia o com a punt final dins de `<h2>Dades pràctiques</h2>` (per exemple: `<li><strong>Web oficial:</strong> <a href="..." target="_blank" rel="noopener noreferrer">nom de l'entitat o espai</a></li>`).
+  * Prioritza sempre l'enllaç explícit del correu si n'hi ha; si no n'hi ha cap, usa el domini web del remitent.
+  * PROHIBIT inventar cap URL si `ENLLAÇOS I WEB DEL REMITENT` indica "Cap enllaç extern detectat."
 - Densitat de paraula clau: Defineix una "frase_clau" de 2 a 4 paraules i assegura't que apareix de forma natural al "titol", al primer paràgraf (<p>), unes 2 vegades més al llarg del cos i dins de la "metadescripcio".
-- Caixa de Dades Pràctiques: ÚNICAMENT si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial o butlletí de llibres sense acte d'agenda, omet aquesta secció.
+- Caixa de Dades Pràctiques: Si el material conté informació d'agenda presencial o d'estrena (dates, hores, ubicació o plataforma, preus, web oficial), extreu-la i col·loca-la al final en format de llista de punts (<ul><li>...</li></ul>) sota un <h2>Dades pràctiques</h2>. Si és una novetat editorial sense acte d'agenda però tens l'enllaç web de l'editorial/llibre, pots incloure una llista breu amb l'editorial i l'enllaç oficial.
 - Sense blocs interns: NO afegeixis propostes de titulars, ni línia <hr>, ni posts per a xarxes socials dins del cos de l'article.
 - Categoria: Tria una sola categoria d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - Camps d'esdeveniment (ACF) — MOLT IMPORTANT:
@@ -620,11 +736,11 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura:
 {{
   "es_noticia_cultural_mallorca": true,
   "motiu_descart": "",
-  "categoria_slug": "literatura",
+  "categoria_slug": "cultura",
   "titol": "Titular periodístic o SEO atractiu de màxim 60 caràcters",
   "frase_clau": "Frase clau objectiu SEO de 2 a 4 paraules",
   "metadescripcio": "Meta descripció SEO de màxim 140 caràcters que inclogui la frase_clau",
-  "etiquetes": ["Literatura", "Llibres", "Cultura"],
+  "etiquetes": ["Cultura", "Mallorca", "Palma"],
   "esdeveniment_data_iso": "",
   "esdeveniment_hora_iso": "",
   "esdeveniment_lloc": "",
@@ -724,9 +840,12 @@ def netejar_html(html):
     html = re.sub(r"\s*```$", "", html.strip())
     html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
     soup = BeautifulSoup(html, "html.parser")
-    for a in soup.find_all("a"):
-        a["target"] = "_blank"
-        a["rel"] = "noopener noreferrer"
+    for a in soup.find_all("a", href=True):
+        href_net = netejar_url_tracking(a["href"])
+        if href_net.startswith(("http://", "https://")):
+            a["href"] = href_net
+            a["target"] = "_blank"
+            a["rel"] = "noopener noreferrer"
     return str(soup)
 
 
@@ -734,8 +853,16 @@ def inserir_segona_imatge_cos(html, url_imatge, titol_alt):
     if not url_imatge:
         return html
     soup = BeautifulSoup(html, "html.parser")
-    figura = soup.new_tag("figure", attrs={"class": "wp-block-image size-large"})
-    img_tag = soup.new_tag("img", src=url_imatge, alt=titol_alt)
+    figura = soup.new_tag(
+        "figure",
+        attrs={"class": "wp-block-image aligncenter size-large", "style": "margin: 24px auto; text-align: center;"}
+    )
+    img_tag = soup.new_tag(
+        "img",
+        src=url_imatge,
+        alt=titol_alt,
+        style="max-width: 100%; height: auto; border-radius: 6px; display: inline-block;"
+    )
     figura.append(img_tag)
 
     h2_list = soup.find_all("h2")
@@ -775,10 +902,8 @@ def construir_payload_acf(article):
     ev_hora_iso = (article.get("esdeveniment_hora_iso") or "").strip()
     ev_lloc = normalitzar_toponim_palma((article.get("esdeveniment_lloc") or "").strip())
 
-    # ACF Selector de data espera format exacte AAAAMMDD (ex: 20261215)
     data_acf = ev_data_iso.replace("-", "") if re.match(r"^\d{4}-\d{2}-\d{2}$", ev_data_iso) else ""
 
-    # ACF Selector d'hora espera format exacte HH:MM:SS (ex: 20:00:00)
     if re.match(r"^\d{2}:\d{2}$", ev_hora_iso):
         hora_acf = f"{ev_hora_iso}:00"
     elif re.match(r"^\d{2}:\d{2}:\d{2}$", ev_hora_iso):
@@ -823,7 +948,6 @@ def crear_entrada_wordpress(article, imatges_correu):
     if media_id_principal:
         meta_dict["_thumbnail_id"] = str(int(media_id_principal))
 
-    # 1. Crear primer en esborrany amb la imatge destacada i els camps ACF
     payload = {
         "title": titol,
         "content": contingut_sense_img2,
@@ -843,7 +967,6 @@ def crear_entrada_wordpress(article, imatges_correu):
     dades = resp.json()
     post_id = dades.get("id")
 
-    # 2. Verificar vinculació de portada abans d'inserir la segona imatge al cos
     featured_actual = dades.get("featured_media") or 0
     if media_id_principal:
         if int(featured_actual) != int(media_id_principal):
@@ -866,7 +989,6 @@ def crear_entrada_wordpress(article, imatges_correu):
         except Exception:
             pass
 
-    # 3. Inserir la segona imatge al cos (si n'hi ha) i passar l'entrada a 'publish'
     contingut_final = (
         inserir_segona_imatge_cos(contingut_sense_img2, url_segona, titol)
         if url_segona else contingut_sense_img2
