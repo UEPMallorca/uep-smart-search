@@ -443,7 +443,7 @@ def extreure_imatges_html(html_body):
         if img_ok:
             print(f"  [IMG HTML] Trobada: {u[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
             imatges.append(img_ok)
-        if len(imatges) >= 4:
+        if len(imatges) >= 3:
             break
     return imatges
 
@@ -709,10 +709,10 @@ def parsejar_correu(raw_bytes):
             vistos_hash.add(im["hash"])
             uniques.append(im)
 
-    imatges_finals = uniques[:2]
+    imatges_finals = uniques[:1]
 
     if imatges_finals:
-        print(f"  [IMG SELECCIONADES] {len(imatges_finals)} imatge(s) vàlida(es). Principal: {imatges_finals[0]['ample']}x{imatges_finals[0]['alt']} px")
+        print(f"  [IMG DESTACADA] Seleccionada única imatge: {imatges_finals[0]['ample']}x{imatges_finals[0]['alt']} px")
     else:
         print("  [IMG] Cap imatge vàlida detectada en aquest correu.")
 
@@ -772,43 +772,27 @@ Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - Tracta del MATEIX acte, espectacle, llibre o nota de premsa que ja figura en aquest llistat d'UEP! Mallorca:
 {entrades_wp_str}
 
-TASCA 2 — METADADES SEO, TITULARS I XARXES SOCIALS (si `"es_noticia_cultural_mallorca": true`):
-- **Propostes de Titular** (màxim 60 caràcters cada una, fugint del to institucional d'agenda plana, però il·lustrant el contingut real):
-  - `opcio_1_periodistic`: Purament periodístic.
-  - `opcio_2_discover`: Optimitzat per a Google Discover (suggerent, sense clickbait).
-  - `opcio_3_seo`: Enfocat en la paraula clau (SEO).
-  - Posa a `"titol"` la millor opció (preferentment `opcio_2_discover` o `opcio_3_seo`, màxim 60 caràcters).
+TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true`):
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal de manera clara, directa i rigorosa, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense fórmules sensacionalistes ni clickbait.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - **Camps d'esdeveniment (ACF):**
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
   - Només si el text o cartell indica expressament la data d'un acte futur o estrena, omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` (ex: "Església de la Sang, Palma"). Si no, deixa'ls buits `""`.
-- **Xarxes Socials:** Posts en català per a `instagram`, `facebook`, `threads` (màx. 280 caràcters) i `bluesky` (màx. 280 caràcters), sense "llegeix més" i amb 3 o 4 hashtags locals.
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid:
 {{
   "es_noticia_cultural_mallorca": true,
   "motiu_descart": "",
   "categoria_slug": "cultura",
-  "propostes_titular": {{
-    "opcio_1_periodistic": "...",
-    "opcio_2_discover": "...",
-    "opcio_3_seo": "..."
-  }},
-  "titol": "...",
-  "frase_clau": "...",
-  "metadescripcio": "...",
+  "titol": "Titular periodístic de màxim 60 caràcters",
+  "frase_clau": "Paraula o frase clau principal de 2 a 4 paraules",
+  "metadescripcio": "Meta descripció SEO de màxim 140 caràcters que inclogui la frase_clau",
   "etiquetes": ["Cultura", "Mallorca", "Palma"],
   "esdeveniment_data_iso": "",
   "esdeveniment_hora_iso": "",
-  "esdeveniment_lloc": "",
-  "xarxes_socials": {{
-    "instagram": "...",
-    "facebook": "...",
-    "threads": "...",
-    "bluesky": "..."
-  }}
+  "esdeveniment_lloc": ""
 }}
 """
     contents = [material_base]
@@ -833,7 +817,7 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid:
         types.GenerateContentConfig(
             system_instruction=prompt_fase1,
             temperature=0.2,
-            max_output_tokens=4096,
+            max_output_tokens=2048,
             response_mime_type="application/json",
         )
     )
@@ -863,7 +847,7 @@ TRACTAMENT I ESTIL PERIODÍSTIC:
 - **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
 
 ESTRUCTURA HTML NETA (REGLES ESTRICTES):
-- Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense propostes de titulars, sense <hr> i sense textos per a xarxes socials).
+- Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr> i sense imatges ni peus de foto inserits dins el cos).
 - **Paràgrafs (`<p>`):** Organitza el relat en 5 a 9 paràgrafs ben articulats i d'extensió equilibrada.
 - **Subtítols (`<h2>`):** Divideix l'article en 2 o 4 blocs temàtics amb subtítols `<h2>` descriptius que responguin a l'interès del lector (per exemple: detalls de la restauració, trajectòria de l'autora, contingut de l'obra, programació). NO utilitzis H3 ni H4.
 - **Paraula clau (`{frase_clau}`):** Integra el concepte "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
@@ -871,7 +855,7 @@ ESTRUCTURA HTML NETA (REGLES ESTRICTES):
 - **Enllaç al web del remitent / entitat:** Revisa la secció `ENLLAÇOS I WEB DEL REMITENT` del material. Si hi consta un enllaç explícit del correu o un domini web corporatiu del remitent, insereix **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">text descriptiu en català</a>`) de manera natural dins d'un paràgraf o dins de `<h2>Dades pràctiques</h2>`. Si s'indica "Cap enllaç extern detectat.", no posis cap enllaç.
 - **Caixa de Dades Pràctiques:** ÚNICAMENT si el material original conté informació d'agenda d'un acte o esdeveniment (dates, hores, ubicació, entrades/preus), afegeix al final un bloc `<h2>Dades pràctiques</h2>` seguit d'una llista `<ul><li>...</li></ul>`. Si no és un esdeveniment d'agenda, no posis aquest bloc.
 
-Titular de referència de l'article: "{titol_ref}"
+Titular periodístic de l'article: "{titol_ref}"
 {instruccio_extra}
 """
     contents = [material_base]
@@ -911,22 +895,12 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     if not metadades.get("es_noticia_cultural_mallorca"):
         return metadades
 
-    props = metadades.get("propostes_titular") or {}
-    if props:
-        print("  [TITULARS PROPOSATS]")
-        for k, v in props.items():
-            print(f"    - {k}: {v}")
-    rrss = metadades.get("xarxes_socials") or {}
-    if rrss:
-        print("  [PROPOSTES RRSS GENERADES]")
-        for xarxa, copy in rrss.items():
-            print(f"    - {xarxa}: {copy}")
+    print(f"  [TITULAR PERIODÍSTIC] {metadades.get('titol', '')}")
 
     html_article, model_usat = _fase2_redactar_article_extens(material_base, correu, metadades)
     num_paraules = comptar_paraules_html(html_article)
     print(f"  [REDACCIÓ FASE 2] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
 
-    # Si el material original té contingut suficient i l'article ha sortit massa curt, forçar ampliació completa
     if paraules_font >= 110 and num_paraules < MIN_PARAULES_ARTICLE:
         print(f"  [AMPLIACIÓ AUTOMÀTICA] Article massa curt ({num_paraules} paraules). Regenerant versió extensa...")
         instruccio_ampliacio = (
@@ -946,11 +920,11 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     return metadades
 
 
-def pujar_imatge_wordpress(imatge_dict, titol_alt, sufix=""):
+def pujar_imatge_wordpress(imatge_dict, titol_alt):
     if not imatge_dict:
-        return None, None
+        return None
     slug_nom = re.sub(r"[^a-z0-9]+", "-", titol_alt.lower()).strip("-")[:45] or "premsa-uep"
-    nom_fitxer = f"{slug_nom}{sufix}.{imatge_dict['ext']}"
+    nom_fitxer = f"{slug_nom}.{imatge_dict['ext']}"
 
     r = peticio_wp(
         "POST",
@@ -962,13 +936,12 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt, sufix=""):
     if r is not None and r.status_code in (200, 201):
         dades_media = r.json()
         media_id = dades_media.get("id")
-        source_url = dades_media.get("source_url", "")
-        print(f"  Imatge pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
-        return media_id, source_url
+        print(f"  Imatge destacada pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
+        return media_id
 
     codi = r.status_code if r is not None else "sense resposta"
     print(f"  Avís pujant imatge '{nom_fitxer}' (HTTP {codi})")
-    return None, None
+    return None
 
 
 def obtenir_id_categoria_wp(slug):
@@ -1010,36 +983,14 @@ def netejar_html(html):
         h1.name = "h2"
     for h_sub in soup.find_all(["h3", "h4"]):
         h_sub.name = "h2"
+    for img_extra in soup.find_all(["img", "figure"]):
+        img_extra.decompose()
     for a in soup.find_all("a", href=True):
         href_net = netejar_url_tracking(a["href"])
         if href_net.startswith(("http://", "https://")):
             a["href"] = href_net
             a["target"] = "_blank"
             a["rel"] = "noopener noreferrer"
-    return str(soup)
-
-
-def inserir_segona_imatge_cos(html, url_imatge, titol_alt):
-    if not url_imatge:
-        return html
-    soup = BeautifulSoup(html, "html.parser")
-    figura = soup.new_tag(
-        "figure",
-        attrs={"class": "wp-block-image aligncenter size-large", "style": "margin: 24px auto; text-align: center;"}
-    )
-    img_tag = soup.new_tag(
-        "img",
-        src=url_imatge,
-        alt=titol_alt,
-        style="max-width: 100%; height: auto; border-radius: 6px; display: inline-block;"
-    )
-    figura.append(img_tag)
-
-    h2_list = soup.find_all("h2")
-    if h2_list:
-        h2_list[-1].insert_before(figura)
-    else:
-        soup.append(figura)
     return str(soup)
 
 
@@ -1094,19 +1045,13 @@ def crear_entrada_wordpress(article, imatges_correu):
     titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
     metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
     frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
-    contingut_sense_img2 = netejar_html(article.get("contingut_html") or "")
+    contingut_final = netejar_html(article.get("contingut_html") or "")
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
 
     media_id_principal = None
     if imatges_correu:
-        media_id_principal, _ = pujar_imatge_wordpress(imatges_correu[0], titol, sufix="-1")
-        time.sleep(1.5)
-
-    media_id_segona = None
-    url_segona = None
-    if len(imatges_correu) > 1:
-        media_id_segona, url_segona = pujar_imatge_wordpress(imatges_correu[1], titol, sufix="-2")
+        media_id_principal = pujar_imatge_wordpress(imatges_correu[0], titol)
         time.sleep(1.5)
 
     te_acf, acf_dict = construir_payload_acf(article)
@@ -1120,7 +1065,7 @@ def crear_entrada_wordpress(article, imatges_correu):
 
     payload = {
         "title": titol,
-        "content": contingut_sense_img2,
+        "content": contingut_final,
         "excerpt": metadesc,
         "status": "draft",
         "categories": cat_ids,
@@ -1141,11 +1086,6 @@ def crear_entrada_wordpress(article, imatges_correu):
     if media_id_principal:
         if int(featured_actual) != int(media_id_principal):
             ok = vincular_imatge_a_post(post_id, media_id_principal)
-            if not ok and media_id_segona:
-                print(f"  Avís: provant segona imatge (ID {media_id_segona}) com a portada...")
-                ok = vincular_imatge_a_post(post_id, media_id_segona)
-                if ok:
-                    media_id_principal = media_id_segona
             print(f"  -> Vinculació portada post {post_id} (ID {media_id_principal}): {'OK' if ok else 'Revisar'}")
         else:
             try:
@@ -1153,17 +1093,7 @@ def crear_entrada_wordpress(article, imatges_correu):
             except Exception:
                 pass
 
-    if media_id_segona and post_id:
-        try:
-            peticio_wp("POST", f"/media/{int(media_id_segona)}", json_data={"post": int(post_id)}, timeout=15)
-        except Exception:
-            pass
-
-    contingut_final = (
-        inserir_segona_imatge_cos(contingut_sense_img2, url_segona, titol)
-        if url_segona else contingut_sense_img2
-    )
-    if ESTAT_PUBLICACIO != "draft" or url_segona:
+    if ESTAT_PUBLICACIO != "draft":
         time.sleep(1)
         update_pub = {
             "status": ESTAT_PUBLICACIO,
