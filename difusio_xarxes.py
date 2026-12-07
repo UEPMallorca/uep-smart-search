@@ -14,8 +14,8 @@ from google import genai
 from google.genai import types
 
 # --- CONFIGURACIÓ ---
-HORES_ENRERE_POSTS = 24
-MAX_POSTS_PER_TANDA = 2
+HORES_ENRERE_POSTS = 36
+MAX_POSTS_PER_TANDA = 4
 FITXER_REGISTRE_XARXES = "xarxes_publicades.json"
 MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-flash", "gemini-2.5-flash"]
 
@@ -28,6 +28,8 @@ BROWSER_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "ca,es;q=0.9,en;q=0.8",
     "Referer": f"{SITE_URL}/",
+    "Cache-Control": "no-cache",
+    "Pragma": "no-cache",
 }
 
 BSKY_HANDLE = (os.environ.get("BSKY_HANDLE") or "").strip().lstrip("@")
@@ -35,6 +37,9 @@ BSKY_APP_PASSWORD = (os.environ.get("BSKY_APP_PASSWORD") or "").strip()
 
 FB_PAGE_ID = (os.environ.get("FB_PAGE_ID") or "").strip()
 FB_PAGE_TOKEN = (os.environ.get("FB_PAGE_TOKEN") or "").strip()
+
+THREADS_USER_ID = (os.environ.get("THREADS_USER_ID") or "").strip()
+THREADS_TOKEN = (os.environ.get("THREADS_TOKEN") or "").strip()
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
@@ -118,7 +123,9 @@ def descarregar_amb_reintents(url, max_intents=3):
 
 
 def obtenir_posts_des_de_feed():
-    r = descarregar_amb_reintents(FEED_URL)
+    # Paràmetre únic per saltar la Proxy Cache del servidor i obtenir les notícies al moment
+    url_sense_cache = f"{FEED_URL}?nocache={int(time.time())}"
+    r = descarregar_amb_reintents(url_sense_cache)
     root = ET.fromstring(r.content)
     limit_temps = datetime.now(timezone.utc) - timedelta(hours=HORES_ENRERE_POSTS)
     posts = []
@@ -184,7 +191,8 @@ def obtenir_posts_des_de_feed():
 
 
 def obtenir_posts_des_de_sitemap():
-    r = descarregar_amb_reintents(SITEMAP_URL)
+    url_sense_cache = f"{SITEMAP_URL}?nocache={int(time.time())}"
+    r = descarregar_amb_reintents(url_sense_cache)
     root = ET.fromstring(r.content)
     limit_temps = datetime.now(timezone.utc) - timedelta(hours=HORES_ENRERE_POSTS)
     urls_recents = []
@@ -206,7 +214,7 @@ def obtenir_posts_des_de_sitemap():
         urls_recents.append(loc)
 
     posts = []
-    for link in urls_recents[-6:]:
+    for link in urls_recents[-8:]:
         posts.append({
             "id": link,
             "link": link,
@@ -290,7 +298,7 @@ REGLES ESTRICTES:
 - Toponímia: Escriu SEMPRE "Palma" (PROHIBIT escriure "Palma de Mallorca").
 - Prohibicions absolutes: NO escriguis mai fórmules com "Llegeix més", "Descobreix-ne més", "Més informació", "Fes clic", "A l'enllaç", "La entrada..." ni posis la URL dins del text (l'enllaç ja va integrat a la targeta visual).
 - Llargada per a Bluesky ("text_bsky"): Màxim 230 caràcters en total (incloent espais i 2 o 3 hashtags curts al final com #CulturaMallorca #Palma #Teatre #Música #Literatura #Cinema).
-- Llargada per a Threads ("text_threads"): Màxim 240 caràcters amb 2 hashtags rellevants.
+- Llargada per a Threads ("text_threads"): Entre 180 i 280 caràcters, to conversacional i clar, amb 1 o 2 hashtags rellevants al final.
 - Llargada per a Facebook ("text_facebook"): Entre 220 i 380 caràcters, explicant el què, qui, on i quan de manera atractiva, amb 3 hashtags al final.
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid:
@@ -463,17 +471,58 @@ def publicar_a_facebook(post, text_facebook):
     print(f"  [FACEBOOK] Publicat: {post['titol']} (ID: {r.json().get('id', 'OK')})")
 
 
+def publicar_a_threads(post, text_threads):
+    text_net = re.sub(r"https?://\S+", "", text_threads).strip()
+    if len(text_net) > 480:
+        text_net = text_net[:479].rsplit(" ", 1)[0] + "…"
+
+    base_url = f"https://graph.threads.net/v1.0/{THREADS_USER_ID}"
+    r_create = requests.post(
+        f"{base_url}/threads",
+        data={
+            "media_type": "TEXT",
+            "text": text_net,
+            "link_attachment": post["link"],
+            "access_token": THREADS_TOKEN,
+        },
+        timeout=25,
+    )
+    if r_create.status_code not in (200, 201):
+        raise RuntimeError(f"Threads crear contenidor ({r_create.status_code}): {r_create.text[:250]}")
+
+    creation_id = r_create.json().get("id")
+    if not creation_id:
+        raise RuntimeError(f"Threads no ha retornat creation_id: {r_create.text[:250]}")
+
+    time.sleep(5)
+
+    r_pub = requests.post(
+        f"{base_url}/threads_publish",
+        data={
+            "creation_id": creation_id,
+            "access_token": THREADS_TOKEN,
+        },
+        timeout=25,
+    )
+    if r_pub.status_code not in (200, 201):
+        raise RuntimeError(f"Threads publicar ({r_pub.status_code}): {r_pub.text[:250]}")
+
+    print(f"  [THREADS] Publicat: {post['titol']} (ID: {r_pub.json().get('id', 'OK')})")
+
+
 def executar_difusio():
     bsky_actiu = bool(BSKY_HANDLE and BSKY_APP_PASSWORD)
     fb_actiu = bool(FB_PAGE_ID and FB_PAGE_TOKEN)
+    threads_actiu = bool(THREADS_USER_ID and THREADS_TOKEN)
 
-    if not (bsky_actiu or fb_actiu):
+    if not (bsky_actiu or fb_actiu or threads_actiu):
         print("Cap xarxa social configurada als Secrets. Sortint.")
         return
 
     registre = carregar_registre()
     publicats_bsky = {str(x) for x in registre["bsky"]}
     publicats_fb = {str(x) for x in registre["facebook"]}
+    publicats_threads = {str(x) for x in registre["threads"]}
 
     posts = obtenir_posts_recents()
     pendents = []
@@ -482,7 +531,8 @@ def executar_difusio():
         plink = p["link"]
         falta_bsky = bsky_actiu and pid not in publicats_bsky and plink not in publicats_bsky
         falta_fb = fb_actiu and pid not in publicats_fb and plink not in publicats_fb
-        if falta_bsky or falta_fb:
+        falta_threads = threads_actiu and pid not in publicats_threads and plink not in publicats_threads
+        if falta_bsky or falta_fb or falta_threads:
             pendents.append(p)
 
     if not pendents:
@@ -508,14 +558,28 @@ def executar_difusio():
             copies = redactar_copies_xarxes(post)
 
             if bsky_actiu and pid not in publicats_bsky and plink not in publicats_bsky:
-                publicar_a_bsky(post, copies.get("text_bsky", post["titol"]), did_bsky, jwt_bsky)
-                registre["bsky"].append(post["id"])
-                publicats_bsky.add(pid)
+                try:
+                    publicar_a_bsky(post, copies.get("text_bsky", post["titol"]), did_bsky, jwt_bsky)
+                    registre["bsky"].append(post["id"])
+                    publicats_bsky.add(pid)
+                except Exception as e_bsky:
+                    print(f"  Error a Bluesky ({post['id']}): {e_bsky}")
 
             if fb_actiu and pid not in publicats_fb and plink not in publicats_fb:
-                publicar_a_facebook(post, copies.get("text_facebook", post["titol"]))
-                registre["facebook"].append(post["id"])
-                publicats_fb.add(pid)
+                try:
+                    publicar_a_facebook(post, copies.get("text_facebook", post["titol"]))
+                    registre["facebook"].append(post["id"])
+                    publicats_fb.add(pid)
+                except Exception as e_fb:
+                    print(f"  Error a Facebook ({post['id']}): {e_fb}")
+
+            if threads_actiu and pid not in publicats_threads and plink not in publicats_threads:
+                try:
+                    publicar_a_threads(post, copies.get("text_threads", post["titol"]))
+                    registre["threads"].append(post["id"])
+                    publicats_threads.add(pid)
+                except Exception as e_th:
+                    print(f"  Error a Threads ({post['id']}): {e_th}")
 
             comptador += 1
             time.sleep(3)
