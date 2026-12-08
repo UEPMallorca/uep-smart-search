@@ -826,9 +826,14 @@ def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp)
 Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, ODT, enllaços, cartells o butlletins editorials).
 
 TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
-1) ACTES PRESENCIALS (concerts, obres de teatre, exposicions, fires, xerrades o presentacions físiques):
-   - Només s'accepten si tenen lloc a MALLORCA. DESCARTA qualsevol acte presencial fora de Mallorca.
-2) NOVETATS CULTURALS I BUTLLETINS EDITORIALS ACCESSIBLES DES DE MALLORCA (SÍ QUE S'ACCEPTEN encara que l'editorial o plataforma sigui de fora):
+1) ACTES PRESENCIALS A MALLORCA:
+   - S'accepten tots els actes culturals presencials (concerts, teatre, exposicions, fires, xerrades, presentacions) que tinguin lloc a MALLORCA.
+2) ACTES PRESENCIALS FORA DE MALLORCA (altres illes, Península o estranger, com ara Milà, Madrid, Barcelona, etc.):
+   - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe i rellevant amb Mallorca**:
+     * Participació d'artistes, companyies, músics, escriptors, comissaris o creadors mallorquins o residents a Mallorca.
+     * Projectes, gires o exposicions impulsats, produïts o patrocinats per institucions o entitats de Mallorca (Consell de Mallorca, Ajuntament de Palma, Institut d'Estudis Baleàrics - IEB, Fundació Miró Mallorca, Es Baluard, Teatre Principal, etc.).
+   - **DESCARTA'LS** només si se celebren fora de Mallorca i **no tenen cap protagonista, creador ni institució de Mallorca**.
+3) NOVETATS CULTURALS I BUTLLETINS EDITORIALS ACCESSIBLES DES DE MALLORCA (SÍ QUE S'ACCEPTEN encara que l'editorial o plataforma sigui de fora):
    - Publicació o llançament de LLIBRES i BUTLLETINS O SELECCIONS TEMÀTIQUES D'EDITORIALS (categoria `"literatura"`).
    - Estrenes de cinema, documentals o sèries a PLATAFORMES DIGITALS o sales de Mallorca (`"cinema"`).
    - Llançaments de DISCOS o senzills musicals en plataformes digitals (`"musica"`).
@@ -837,19 +842,19 @@ TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
 - Tracta exclusivament de política partidista, successos, esports o economia sense relació cultural.
-- És un acte presencial fora de Mallorca o ja passat.
+- És un acte presencial fora de Mallorca SENSE cap relació amb artistes, creadors o institucions de Mallorca, o és un esdeveniment ja passat.
 - No conté informació suficient de l'acte o notícia (per exemple, un correu buit on l'enllaç no s'ha pogut llegir).
 - Tracta del MATEIX acte, espectacle, llibre o nota de premsa que ja figura en aquest llistat d'UEP! Mallorca:
 {entrades_wp_str}
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal amb noms o dades concretes, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense clickbait.
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal amb noms o dades concretes, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense clickbait. Si l'acte té lloc fora de Mallorca, reflecteix el protagonista o la institució mallorquina.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - **Camps d'esdeveniment (ACF):**
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
-  - Només si el text o cartell indica expressament la data d'un acte futur o estrena, omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` (ex: "Bars Sa Xispa, Es Racó i Tutto Pasta, Manacor"). Si no, deixa'ls buits `""`.
+  - Només si el text o cartell indica expressament la data d'un acte futur o estrena, omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` (ex: "Bars Sa Xispa, Es Racó i Tutto Pasta, Manacor" o "Palazzo Reale, Milà"). Si no, deixa'ls buits `""`.
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid:
 {{
@@ -912,7 +917,7 @@ REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
 - **Fidelitat absoluta als detalls:** Si el text esmenta establiments concrets, carrers, repartiment d'actors o altres dates d'un cicle, han d'aparèixer TOTS amb exactitud.
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
-- **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
+- **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què. Si l'acte se celebra fora de Mallorca (per exemple a Milà, Madrid o Barcelona), destaca des del primer paràgraf els artistes, creadors o institucions de Mallorca que hi participen o l'impulsen.
 - **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
 - **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
 
