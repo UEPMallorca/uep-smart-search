@@ -7,6 +7,7 @@ import hashlib
 import zipfile
 import imaplib
 import email
+import xml.etree.ElementTree as ET
 from email.header import decode_header
 from email.utils import parseaddr
 from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse
@@ -438,6 +439,30 @@ def extreure_docx_i_imatges(dades_bytes):
     return "\n".join(blocs), imatges
 
 
+def extreure_odt_i_imatges(dades_bytes):
+    blocs = []
+    imatges = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(dades_bytes)) as zf:
+            if "content.xml" in zf.namelist():
+                root = ET.fromstring(zf.read("content.xml"))
+                for elem in root.iter():
+                    tag_local = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
+                    if tag_local in ("p", "h"):
+                        text_bloc = "".join(elem.itertext()).strip()
+                        if text_bloc:
+                            blocs.append(text_bloc)
+            for nom in zf.namelist():
+                if nom.startswith("Pictures/") and not nom.endswith("/"):
+                    img_ok = validar_imatge(zf.read(nom), nom)
+                    if img_ok:
+                        imatges.append(img_ok)
+    except Exception as e:
+        print(f"Avís llegint ODT: {e}")
+
+    return "\n".join(blocs), imatges
+
+
 def extreure_imatges_html(html_body):
     imatges = []
     if not html_body:
@@ -690,6 +715,15 @@ def parsejar_correu(raw_bytes):
             imatges_adjunts.extend(imgs_doc)
             if txt_doc.strip():
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:16000]}")
+        elif (
+            content_type == "application/vnd.oasis.opendocument.text"
+            or filename_low.endswith(".odt")
+        ):
+            txt_odt, imgs_odt = extreure_odt_i_imatges(payload)
+            imatges_adjunts.extend(imgs_odt)
+            if txt_odt.strip():
+                print(f"  [ADJUNT ODT] Llegit: '{filename or 'document.odt'}' ({len(txt_odt)} caràcters, {len(imgs_odt)} imatge/s)")
+                adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:16000]}")
         elif content_type.startswith("image/"):
             img_ok = validar_imatge(payload, filename)
             if img_ok:
@@ -789,7 +823,7 @@ def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp)
     entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
 
     prompt_fase1 = f"""
-Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, enllaços, cartells o butlletins editorials).
+Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, ODT, enllaços, cartells o butlletins editorials).
 
 TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
 1) ACTES PRESENCIALS (concerts, obres de teatre, exposicions, fires, xerrades o presentacions físiques):
