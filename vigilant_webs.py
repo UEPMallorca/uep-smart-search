@@ -4,6 +4,8 @@ import io
 import json
 import time
 import hashlib
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse
 from datetime import datetime
 import urllib3
@@ -19,20 +21,27 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # --- CONFIGURACIÓ ---
 ESTAT_PUBLICACIO = "publish"  # Canvia a "draft" si prefereixes revisar-les abans de publicar
 FITXER_REGISTRE_URLS = "urls_vigilades.json"
-MAX_ENLLACOS_EXPLORAR_PER_WEB = 10
-MAX_WEBS_PUBLICAR_PER_TANDA = 8
+MAX_ENLLACOS_EXPLORAR_PER_WEB = 8
+MAX_WEBS_PUBLICAR_PER_TANDA = 10
 MAX_MIDA_IMATGE_PX = 1200
 
-# Llista de pàgines de notícies, agendes o convocatòries a vigilar cada matí i tarda
-FONTS_WEB = [
+DIRECTORI_AJUNTAMENTS_CAIB = "https://www.caib.es/sites/cedomu/ca/ajuntaments_de_mallorca-25567/"
+
+# Institucions autonòmiques, insulars i culturals
+FONTS_INSTITUCIONALS = [
     {
-        "nom": "Consell de Mallorca - Cultura",
-        "url_llistat": "https://www.conselldemallorca.es/cultura",
+        "nom": "CAIB - Govern de les Illes Balears",
+        "url_llistat": "https://www.caib.es/webgoib",
+        "paraules_url": ["/webgoib/w/", "/webgoib/ca/w/", "/webgoib/es/w/", "/sites/"],
+    },
+    {
+        "nom": "Consell de Mallorca",
+        "url_llistat": "https://www.conselldemallorca.es/noticies",
         "paraules_url": ["/content/", "assetentryid", "/noticia", "/actualitat"],
     },
     {
         "nom": "Teatre Principal de Palma",
-        "url_llistat": "https://www.teatreprincipal.com/ca/programacio",
+        "url_llistat": "https://www.teatreprincipal.com/ca/programacio/espectacles/",
         "paraules_url": ["/espectacle/", "/obra/", "/programacio/"],
     },
     {
@@ -45,6 +54,63 @@ FONTS_WEB = [
         "url_llistat": "https://www.iebalearics.org/ca/noticies/",
         "paraules_url": ["/noticies/", "/noticia/"],
     },
+]
+
+# Tots els 53 ajuntaments de Mallorca
+MUNICIPIS_MALLORCA = [
+    ("Ajuntament d'Alaró", "https://ajalaro.net/ca"),
+    ("Ajuntament d'Alcúdia", "https://www.alcudia.net/"),
+    ("Ajuntament d'Algaida", "https://ajalgaida.net/ca"),
+    ("Ajuntament d'Andratx", "https://andratx.es/ca"),
+    ("Ajuntament d'Ariany", "https://ajariany.net/ca"),
+    ("Ajuntament d'Artà", "https://www.arta.cat/"),
+    ("Ajuntament de Banyalbufar", "https://ajbanyalbufar.net/ca"),
+    ("Ajuntament de Binissalem", "https://ajbinissalem.net/ca"),
+    ("Ajuntament de Búger", "https://ajbuger.net/ca"),
+    ("Ajuntament de Bunyola", "https://ajbunyola.net/ca"),
+    ("Ajuntament de Calvià", "https://www.calvia.com/"),
+    ("Ajuntament de Campanet", "https://ajcampanet.net/ca"),
+    ("Ajuntament de Campos", "https://ajcampos.net/ca"),
+    ("Ajuntament de Capdepera", "https://ajcapdepera.net/ca"),
+    ("Ajuntament de Consell", "https://ajconsell.net/ca"),
+    ("Ajuntament de Costitx", "https://ajcostitx.net/ca"),
+    ("Ajuntament de Deià", "https://ajdeia.net/ca"),
+    ("Ajuntament d'Escorca", "https://ajescorca.net/ca"),
+    ("Ajuntament d'Esporles", "https://ajesporles.net/ca"),
+    ("Ajuntament d'Estellencs", "https://ajestellencs.net/ca"),
+    ("Ajuntament de Felanitx", "https://felanitx.org/ca"),
+    ("Ajuntament de Fornalutx", "https://ajfornalutx.net/ca"),
+    ("Ajuntament d'Inca", "https://incaciutat.com/"),
+    ("Ajuntament de Lloret de Vistalegre", "https://ajlloretdevistalegre.net/ca"),
+    ("Ajuntament de Lloseta", "https://ajlloseta.net/ca"),
+    ("Ajuntament de Llubí", "https://ajllubi.net/ca"),
+    ("Ajuntament de Llucmajor", "https://llucmajor.org/ca"),
+    ("Ajuntament de Manacor", "https://www.manacor.org/"),
+    ("Ajuntament de Mancor de la Vall", "https://ajmancordelavall.net/ca"),
+    ("Ajuntament de Maria de la Salut", "https://ajmariadelasalut.net/ca"),
+    ("Ajuntament de Marratxí", "https://www.marratxi.es/"),
+    ("Ajuntament de Montuïri", "https://ajmontuiri.net/ca"),
+    ("Ajuntament de Muro", "https://ajmuro.net/ca"),
+    ("Ajuntament de Palma", "https://noticies.palma.cat/"),
+    ("Ajuntament de Petra", "https://ajpetra.net/ca"),
+    ("Ajuntament de Pollença", "https://ajpollenca.net/ca"),
+    ("Ajuntament de Porreres", "https://ajporreres.net/ca"),
+    ("Ajuntament de Puigpunyent", "https://ajpuigpunyent.net/ca"),
+    ("Ajuntament de Sa Pobla", "https://sapobla.cat/ca"),
+    ("Ajuntament de Sant Joan", "https://ajsantjoan.net/ca"),
+    ("Ajuntament de Sant Llorenç des Cardassar", "https://ajsantllorenc.net/ca"),
+    ("Ajuntament de Santa Eugènia", "https://ajsantaeugenia.net/ca"),
+    ("Ajuntament de Santa Margalida", "https://ajsantamargalida.net/ca"),
+    ("Ajuntament de Santa Maria del Camí", "https://ajsantamariadelcami.net/ca"),
+    ("Ajuntament de Santanyí", "https://ajsantanyi.net/ca"),
+    ("Ajuntament de Selva", "https://ajselva.net/ca"),
+    ("Ajuntament de Sencelles", "https://ajsencelles.net/ca"),
+    ("Ajuntament de Ses Salines", "https://ajsessalines.net/ca"),
+    ("Ajuntament de Sineu", "https://ajsineu.net/ca"),
+    ("Ajuntament de Sóller", "https://www.soller.es/"),
+    ("Ajuntament de Son Servera", "https://www.sonservera.es/"),
+    ("Ajuntament de Valldemossa", "https://ajvalldemossa.net/ca"),
+    ("Ajuntament de Vilafranca de Bonany", "https://ajvilafrancadebonany.net/ca"),
 ]
 # --------------------
 
@@ -63,12 +129,19 @@ BROWSER_HEADERS = {
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
+PARAULES_URL_NOTICIA_MUNICIPAL = (
+    "/notic", "/actualitat", "/actualidad", "/agenda", "/esdeveniment",
+    "/event", "/cultura", "/content/", "assetentryid", "/node/", "/premsa", "/nota"
+)
+
 PARAULES_URL_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
     "linkedin.com", "whatsapp.com", "mailto:", "tel:", "javascript:",
     "cookies", "privacitat", "privacidad", "avis-legal", "aviso-legal",
-    "seu-electronica", "sede-electronica", "login", "cercador", "buscar",
-    "arxiu", "archivo", "historic", "historico", "temporades-anteriors"
+    "seu-electronica", "sede-electronica", "eadministracio.cat", "login",
+    "cercador", "buscar", "arxiu", "archivo", "historic", "historico",
+    "temporades-anteriors", "transparencia", "perfil-contractant", "licitac",
+    "ordenanc", "reglament", "directori", "organigrama", "contacte", "mapa-web"
 )
 
 PARAULES_IMATGE_IGNORAR = (
@@ -81,6 +154,13 @@ PARAMETRES_RASTREIG = {
     "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
     "fbclid", "gclid"
 }
+
+
+def _norm_ascii(text):
+    if not text:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", text.lower())
+    return "".join(c for c in nfkd if not unicodedata.combining(c)).strip()
 
 
 def normalitzar_toponim_palma(text):
@@ -110,7 +190,7 @@ def netejar_url(url):
         return url.strip()
 
 
-def peticio_http(url, timeout=22):
+def peticio_http(url, timeout=18):
     try:
         return requests.get(url, headers=BROWSER_HEADERS, timeout=timeout, allow_redirects=True, verify=True)
     except requests.exceptions.SSLError:
@@ -182,7 +262,7 @@ def carregar_registre_urls():
 
 def desar_registre_urls(llista):
     with open(FITXER_REGISTRE_URLS, "w", encoding="utf-8") as f:
-        json.dump(llista[-2000:], f, ensure_ascii=False, indent=2)
+        json.dump(llista[-3500:], f, ensure_ascii=False, indent=2)
 
 
 def obtenir_entrades_recents_wp():
@@ -199,6 +279,42 @@ def obtenir_entrades_recents_wp():
     except Exception:
         pass
     return entrades
+
+
+def construir_llista_fonts_actualitzada():
+    """
+    Combina les institucions + els 53 ajuntaments de Mallorca,
+    actualitzant qualsevol domini municipal des del directori oficial CEDOMU de la CAIB.
+    """
+    mapa_municipis = {_norm_ascii(nom): (nom, url) for nom, url in MUNICIPIS_MALLORCA}
+
+    try:
+        r = peticio_http(DIRECTORI_AJUNTAMENTS_CAIB, timeout=16)
+        if r.status_code == 200:
+            soup = BeautifulSoup(r.text, "html.parser")
+            for a in soup.find_all("a", href=True):
+                txt = a.get_text(" ", strip=True)
+                href = a["href"].strip()
+                if not href.startswith(("http://", "https://")) or "caib.es" in href.lower():
+                    continue
+                txt_norm = _norm_ascii(txt)
+                if "ajuntament" in txt_norm:
+                    for clau_m, (nom_orig, _) in mapa_municipis.items():
+                        if clau_m in txt_norm or txt_norm in clau_m:
+                            mapa_municipis[clau_m] = (nom_orig, href)
+                            break
+    except Exception as e:
+        print(f"Avís consultant directori CEDOMU CAIB: {e}")
+
+    totes_fonts = list(FONTS_INSTITUCIONALS)
+    for nom_aj, url_aj in mapa_municipis.values():
+        totes_fonts.append({
+            "nom": nom_aj,
+            "url_llistat": url_aj,
+            "paraules_url": list(PARAULES_URL_NOTICIA_MUNICIPAL),
+            "es_municipal": True,
+        })
+    return totes_fonts
 
 
 def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
@@ -263,49 +379,83 @@ def validar_imatge(dades_bytes, nom_ref=""):
         return None
 
 
+def _extreure_enllacos_de_soup(soup, url_base, domini_base, filtres_ruta, urls_vistos_set):
+    enllacos = []
+    seccio_noticies = None
+
+    for a in soup.find_all("a", href=True):
+        href_abs = urljoin(url_base, a["href"].strip())
+        href_net = netejar_url(href_abs)
+        low = href_net.lower()
+        anchor_norm = _norm_ascii(a.get_text(" ", strip=True))
+
+        if not href_net.startswith(("http://", "https://")):
+            continue
+        if urlparse(href_net).netloc.lower() != domini_base:
+            continue
+        if href_net.rstrip("/") == url_base.rstrip("/"):
+            continue
+        if any(bad in low for bad in PARAULES_URL_IGNORAR):
+            continue
+
+        # Detectar enllaç de menú cap a la secció principal de notícies/agenda d'un ajuntament
+        if not seccio_noticies and anchor_norm in ("noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura"):
+            seccio_noticies = href_net
+
+        if filtres_ruta and not any(f in low for f in filtres_ruta):
+            continue
+        if href_net in urls_vistos_set or href_net in enllacos:
+            continue
+
+        # Evitar índexs genèrics molt curts si busquem fitxes individuals
+        path_parts = [p for p in urlparse(href_net).path.split("/") if p]
+        if len(path_parts) <= 1 and any(low.endswith(s) for s in ("/noticies", "/noticias", "/agenda", "/actualitat", "/cultura")):
+            if not seccio_noticies:
+                seccio_noticies = href_net
+            continue
+
+        enllacos.append(href_net)
+
+    return enllacos, seccio_noticies
+
+
 def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
     url_base = font_cfg["url_llistat"]
     domini_base = urlparse(url_base).netloc.lower()
     filtres_ruta = [p.lower() for p in font_cfg.get("paraules_url", [])]
-    enllacos = []
 
     try:
-        r = peticio_http(url_base, timeout=22)
+        r = peticio_http(url_base, timeout=16)
         if r.status_code != 200:
-            print(f"  Avís HTTP {r.status_code} llegint {url_base}")
-            return []
+            return font_cfg, [], f"HTTP {r.status_code}"
 
         soup = BeautifulSoup(r.text, "html.parser")
-        for tag in soup(["nav", "footer", "header"]):
-            tag.decompose()
+        enllacos, seccio_noticies = _extreure_enllacos_de_soup(
+            soup, url_base, domini_base, filtres_ruta, urls_vistos_set
+        )
 
-        for a in soup.find_all("a", href=True):
-            href_abs = urljoin(url_base, a["href"].strip())
-            href_net = netejar_url(href_abs)
-            low = href_net.lower()
+        # Si és portada municipal i hem trobat l'enllaç a /noticies o /agenda, explorar també aquesta secció
+        if font_cfg.get("es_municipal") and len(enllacos) < 3 and seccio_noticies and seccio_noticies != url_base:
+            try:
+                r_sec = peticio_http(seccio_noticies, timeout=15)
+                if r_sec.status_code == 200:
+                    soup_sec = BeautifulSoup(r_sec.text, "html.parser")
+                    mes_enllacos, _ = _extreure_enllacos_de_soup(
+                        soup_sec, seccio_noticies, domini_base, filtres_ruta, urls_vistos_set
+                    )
+                    for u in mes_enllacos:
+                        if u not in enllacos:
+                            enllacos.append(u)
+            except Exception:
+                pass
 
-            if not href_net.startswith(("http://", "https://")):
-                continue
-            if urlparse(href_net).netloc.lower() != domini_base:
-                continue
-            if href_net.rstrip("/") == url_base.rstrip("/"):
-                continue
-            if any(bad in low for bad in PARAULES_URL_IGNORAR):
-                continue
-            if filtres_ruta and not any(f in low for f in filtres_ruta):
-                continue
-            if href_net in urls_vistos_set or href_net in enllacos:
-                continue
-
-            enllacos.append(href_net)
+        return font_cfg, enllacos[:MAX_ENLLACOS_EXPLORAR_PER_WEB], None
     except Exception as e:
-        print(f"  Error explorant {font_cfg['nom']}: {e}")
-
-    return enllacos[:MAX_ENLLACOS_EXPLORAR_PER_WEB]
+        return font_cfg, [], str(e)[:60]
 
 
 def extreure_contingut_pagina(url):
-    r = peticio_http(url, timeout=22)
+    r = peticio_http(url, timeout=18)
     if r.status_code != 200:
         return "", None
 
@@ -317,7 +467,6 @@ def extreure_contingut_pagina(url):
 
     soup = BeautifulSoup(r.text, "html.parser")
 
-    # Extreure metadades de data si la pàgina les publica
     dates_meta = []
     for prop in ("article:published_time", "article:modified_time", "og:updated_time"):
         m = soup.find("meta", property=prop)
@@ -361,7 +510,7 @@ def extreure_contingut_pagina(url):
     imatges_valides = []
     for u_img in dict.fromkeys(candidates_img):
         try:
-            ri = peticio_http(u_img, timeout=14)
+            ri = peticio_http(u_img, timeout=12)
             if ri.status_code == 200:
                 im_ok = validar_imatge(ri.content, u_img)
                 if im_ok:
@@ -382,12 +531,6 @@ def extreure_contingut_pagina(url):
 
 
 def redactar_article_agrupat_per_web(font_cfg, items_candidats, entrades_wp):
-    """
-    Rep totes les novetats extretes d'una mateixa web:
-    1) Filtra estrictament per data d'avui (descarta actes passats i notícies antigues d'arxiu).
-    2) Si queda 1 sola novetat vigent -> redacta una notícia individual.
-    3) Si queden 2 o més novetats vigents -> les agrupa en UN SOL article periodístic ben estructurat.
-    """
     data_avui_iso = datetime.now().strftime("%Y-%m-%d")
     blocs_entrada = []
     for idx, it in enumerate(items_candidats, start=1):
@@ -401,22 +544,23 @@ def redactar_article_agrupat_per_web(font_cfg, items_candidats, entrades_wp):
 
     prompt_f1 = f"""
 AVUI ÉS: **{data_avui_iso}**.
-Has rebut {len(items_candidats)} elements extrets de la web **{font_cfg['nom']}** ({font_cfg['url_llistat']}).
+Has rebut {len(items_candidats)} elements extrets de **{font_cfg['nom']}** ({font_cfg['url_llistat']}).
 
-TASCA 1 — FILTRATGE ESTRICTE DE DATES I DUPLICATS:
+TASCA 1 — FILTRATGE ESTRICTE DE TEMÀTICA CULTURAL, DATES I DUPLICATS:
 Revisa cada element (`ITEM 1`, `ITEM 2`, etc.) i conserva ÚNICAMENT els que compleixin TOTES aquestes condicions:
-1. **ZERO DATES PASSADES:**
+1. **TEMÀTICA CULTURAL:** Ha de tractar de cultura, arts escèniques, música, exposicions, literatura, cinema, patrimoni, festes populars o convocatòries culturals. Descarta tràmits administratius, obres públiques, urbanisme, plens polítics o esports.
+2. **ZERO DATES PASSADES:**
    - Si és un espectacle, concert, exposició, xerrada o convocatòria amb data de celebració o termini ja finalitzat ABANS d'avui (**{data_avui_iso}**), **DESCARTA'L**.
    - Si és una exposició permanent o antiga iniciada fa mesos/anys sense cap acte nou recent, **DESCARTA'L**.
-   - Si és una notícia o nota de premsa sense agenda futura però publicada fa més de 5 dies respecte d'avui (**{data_avui_iso}**), **DESCARTA'L** (és arxiu antic).
-2. **INTERÈS CULTURAL PER A MALLORCA:** Ha de tenir lloc a Mallorca o comptar amb artistes/institucions de Mallorca.
-3. **NO DUPLICAT:** No pot tractar d'un fet o programa que ja consti en aquest llistat recent d'UEP! Mallorca:
+   - Si és una notícia sense agenda futura però publicada fa més de 5 dies respecte d'avui (**{data_avui_iso}**), **DESCARTA'L** (és arxiu antic).
+3. **VINCLE AMB MALLORCA:** Ha de tenir lloc a Mallorca o comptar amb artistes/institucions de Mallorca.
+4. **NO DUPLICAT:** No pot tractar d'un fet o programa que ja consti en aquest llistat recent d'UEP! Mallorca:
 {entrades_str}
 
 TASCA 2 — METADADES DE L'ARTICLE ÚNIC D'AQUESTA WEB:
 - Si **cap element** passa el filtre, retorna `"publicar": false` i `"items_valids": []`.
 - Si passa **1 sol element**, prepara metadades per a una notícia individual sobre aquest element.
-- Si passen **2 o més elements**, prepara metadades per a **UN ÚNIC ARTICLE AGRUPAT** que reuneixi totes les novetats vigents de **{font_cfg['nom']}** (per exemple: *"Noves propostes al Teatre Principal de Palma"* o *"Actualitat cultural del Consell de Mallorca"*).
+- Si passen **2 o més elements**, prepara metadades per a **UN ÚNIC ARTICLE AGRUPAT** que reuneixi totes les novetats culturals vigents de **{font_cfg['nom']}**.
 - Escriu SEMPRE **"Palma"** (PROHIBIT "Palma de Mallorca").
 
 Retorna EXCLUSIVAMENT JSON vàlid:
@@ -450,11 +594,11 @@ Retorna EXCLUSIVAMENT JSON vàlid:
         if isinstance(i, int) and 1 <= i <= len(items_candidats)
     ]
     if not meta.get("publicar") or not indices_valids:
-        print(f"  -> Cap novetat vigent/futura a {font_cfg['nom']} ({meta.get('motiu_descart', 'Dates passades o sense novetats')})")
+        print(f"  -> Cap novetat cultural vigent a {font_cfg['nom']} ({meta.get('motiu_descart', 'Sense novetats')})")
         return None, None
 
     items_filtrats = [items_candidats[i - 1] for i in dict.fromkeys(indices_valids)]
-    print(f"  -> Elements vigents seleccionats de {font_cfg['nom']}: {len(items_filtrats)} (índexs {indices_valids})")
+    print(f"  -> Elements culturals vigents de {font_cfg['nom']}: {len(items_filtrats)}")
 
     blocs_filtrats = []
     for idx, it in enumerate(items_filtrats, start=1):
@@ -469,18 +613,16 @@ Retorna EXCLUSIVAMENT JSON vàlid:
         instruccio_format = f"""
 Redacta una **notícia periodística individual** en català a partir EXCLUSIVAMENT d'aquesta novetat de **{font_cfg['nom']}** (avui és {data_avui_iso}).
 - Piràmide invertida i les 5W al primer paràgraf.
-- Subtítols <h2> descriptius i negretes <strong> a noms propis, espais de Mallorca i dates rellevants.
+- Subtítols <h2> descriptius i negretes <strong> a noms propis, municipis/espais de Mallorca i dates rellevants.
 - Inclou un sol enllaç HTML net cap a la font (<a href="{items_filtrats[0]['url']}" target="_blank" rel="noopener noreferrer">Més informació a {font_cfg['nom']}</a>).
 - Afegeix <h2>Dades pràctiques</h2> amb <ul><li>...</li></ul> NOMÉS si hi ha més d'un dia, més d'un horari o diversos actes programats.
 """
     else:
         instruccio_format = f"""
-Redacta **UN ÚNIC ARTICLE PERIODÍSTIC AGRUPAT** en català que reuneixi les **{len(items_filtrats)} novetats vigents** de **{font_cfg['nom']}** (avui és {data_avui_iso}).
-- **Estructura agrupada:**
-  * Primer paràgraf (lead): resumeix de manera clara i directa el conjunt d'anuncis o propostes culturals recents de **{font_cfg['nom']}**.
-  * Cos de l'article: dedica un bloc amb subtítol `<h2>...</h2>` a **cadascuna de les {len(items_filtrats)} novetats**, explicant tots els detalls rellevants (protagonistes, dates futures, espais, horaris, contingut) sense inventar res.
-  * Al final de cada bloc `<h2>`, integra un enllaç HTML net cap al seu enllaç directe (`<a href="URL_DE_LA_NOVETAT" target="_blank" rel="noopener noreferrer">Fitxa i detalls a {font_cfg['nom']}</a>`).
-- No facis articles separats: tot ha de formar una sola peça coherent i ben ordenada.
+Redacta **UN ÚNIC ARTICLE PERIODÍSTIC AGRUPAT** en català que reuneixi les **{len(items_filtrats)} novetats culturals vigents** de **{font_cfg['nom']}** (avui és {data_avui_iso}).
+- Primer paràgraf (lead): resumeix de manera clara i directa el conjunt d'anuncis o propostes culturals recents de **{font_cfg['nom']}**.
+- Cos de l'article: dedica un bloc amb subtítol `<h2>...</h2>` a **cadascuna de les {len(items_filtrats)} novetats**, explicant tots els detalls rellevants (protagonistes, dates futures, espais, horaris, contingut) sense inventar res.
+- Al final de cada bloc `<h2>`, integra un enllaç HTML net cap al seu enllaç directe (`<a href="URL_DE_LA_NOVETAT" target="_blank" rel="noopener noreferrer">Fitxa i detalls a {font_cfg['nom']}</a>`).
 """
 
     prompt_f2 = f"""
@@ -499,7 +641,6 @@ REGLES ESTRICTES:
     )
     meta["contingut_html"] = normalitzar_toponim_palma((resp2.text or "").strip())
 
-    # Triar la millor imatge només entre els items vigents seleccionats
     imatges_candidates = [it["imatge"] for it in items_filtrats if it.get("imatge")]
     imatges_candidates.sort(key=lambda x: (x["nativa_horitzontal"], x["area_orig"]), reverse=True)
     millor_img = imatges_candidates[0] if imatges_candidates else None
@@ -569,18 +710,31 @@ def executar_vigilancia():
     urls_vistos = carregar_registre_urls()
     set_vistos = set(urls_vistos)
     entrades_wp = obtenir_entrades_recents_wp()
-    webs_publicades = 0
+    totes_fonts = construir_llista_fonts_actualitzada()
 
-    for font in FONTS_WEB:
+    print(f"Explorant en paral·lel {len(totes_fonts)} fonts (CAIB, institucions i 53 ajuntaments de Mallorca)...")
+
+    fonts_amb_novetats = []
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futurs = {executor.submit(descobrir_enllacos_nous, f, set_vistos): f for f in totes_fonts}
+        for futur in as_completed(futurs):
+            font_cfg, noves_urls, error = futur.result()
+            if error:
+                print(f"  Avís {font_cfg['nom']}: {error}")
+            elif noves_urls:
+                print(f"  {font_cfg['nom']}: {len(noves_urls)} enllaç(os) nou(s)")
+                fonts_amb_novetats.append((font_cfg, noves_urls))
+
+    # Mantenir l'ordre original de prioritat (CAIB, Consell, Teatre Principal, Es Baluard, IEB i ajuntaments)
+    ordre_noms = {f["nom"]: idx for idx, f in enumerate(totes_fonts)}
+    fonts_amb_novetats.sort(key=lambda x: ordre_noms.get(x[0]["nom"], 999))
+
+    webs_publicades = 0
+    for font_cfg, noves_urls in fonts_amb_novetats:
         if webs_publicades >= MAX_WEBS_PUBLICAR_PER_TANDA:
             break
-        print(f"\nRevisant font: {font['nom']} ({font['url_llistat']})")
-        noves_urls = descobrir_enllacos_nous(font, set_vistos)
-        print(f"  Enllaços nous per avaluar: {len(noves_urls)}")
 
-        if not noves_urls:
-            continue
-
+        print(f"\nProcessant novetats de: {font_cfg['nom']}")
         items_candidats = []
         for url in noves_urls:
             try:
@@ -596,22 +750,22 @@ def executar_vigilancia():
 
             urls_vistos.append(url)
             set_vistos.add(url)
-            time.sleep(1)
+            time.sleep(0.8)
 
         if not items_candidats:
             continue
 
         try:
-            article, imatge_destacada = redactar_article_agrupat_per_web(font, items_candidats, entrades_wp)
+            article, imatge_destacada = redactar_article_agrupat_per_web(font_cfg, items_candidats, entrades_wp)
             if article:
                 publicar_a_wordpress(article, imatge_destacada)
                 entrades_wp.insert(0, article["titol"])
                 webs_publicades += 1
         except Exception as e:
-            print(f"  Error processant el bloc de {font['nom']}: {e}")
+            print(f"  Error processant el bloc de {font_cfg['nom']}: {e}")
 
     desar_registre_urls(urls_vistos)
-    print(f"\nVigilància completada. Webs amb novetats publicades en aquesta tanda: {webs_publicades}")
+    print(f"\nVigilància completada. Webs amb novetats culturals publicades en aquesta tanda: {webs_publicades}")
 
 
 if __name__ == "__main__":
