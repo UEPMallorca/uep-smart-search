@@ -119,6 +119,7 @@ MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
+WP_CRON_URL = "https://uepmallorca.app/wp-cron.php?doing_wp_cron"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
 
 BROWSER_HEADERS = {
@@ -146,8 +147,9 @@ PARAULES_URL_IGNORAR = (
 
 PARAULES_IMATGE_IGNORAR = (
     "logo", "icon", "icono", "facebook", "instagram", "twitter", "youtube",
-    "linkedin", "whatsapp", "pixel", "track", "spacer", "footer", "header",
-    "escudo", "escut", "banner", "marca-consell", "placeholder", "default", "avatar", "qr"
+    "linkedin", "whatsapp", "pixel", "track", "spacer", "footer",
+    "escudo", "escut", "marca-consell", "placeholder", "default", "avatar",
+    "spinner", "loading", "qr", "sprite"
 )
 
 PARAMETRES_RASTREIG = {
@@ -190,11 +192,14 @@ def netejar_url(url):
         return url.strip()
 
 
-def peticio_http(url, timeout=18):
+def peticio_http(url, extra_headers=None, timeout=18):
+    headers = dict(BROWSER_HEADERS)
+    if extra_headers:
+        headers.update(extra_headers)
     try:
-        return requests.get(url, headers=BROWSER_HEADERS, timeout=timeout, allow_redirects=True, verify=True)
+        return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, verify=True)
     except requests.exceptions.SSLError:
-        return requests.get(url, headers=BROWSER_HEADERS, timeout=timeout, allow_redirects=True, verify=False)
+        return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, verify=False)
 
 
 def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=30):
@@ -282,10 +287,6 @@ def obtenir_entrades_recents_wp():
 
 
 def construir_llista_fonts_actualitzada():
-    """
-    Combina les institucions + els 53 ajuntaments de Mallorca,
-    actualitzant qualsevol domini municipal des del directori oficial CEDOMU de la CAIB.
-    """
     mapa_municipis = {_norm_ascii(nom): (nom, url) for nom, url in MUNICIPIS_MALLORCA}
 
     try:
@@ -334,17 +335,21 @@ def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
 
 
 def validar_imatge(dades_bytes, nom_ref=""):
-    if not dades_bytes or len(dades_bytes) < 9 * 1024:
+    if not dades_bytes or len(dades_bytes) < 5 * 1024:
         return None
     if any(p in (nom_ref or "").lower() for p in PARAULES_IMATGE_IGNORAR):
         return None
     try:
         img = Image.open(io.BytesIO(dades_bytes))
         w, h = img.size
-        if w < 240 or h < 180:
+        if w < 200 or h < 150:
             return None
         ratio = w / float(h)
-        if ratio > 2.8 or ratio < 0.30:
+        if ratio > 2.9 or ratio < 0.28:
+            return None
+
+        thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
+        if thumb_colors is not None and len(thumb_colors) < 18:
             return None
 
         if img.mode in ("RGBA", "LA", "P"):
@@ -379,6 +384,21 @@ def validar_imatge(dades_bytes, nom_ref=""):
         return None
 
 
+def _url_imatge_de_tag(img_tag, base_url=""):
+    for attr in ("data-src", "data-lazy-src", "data-lazy", "data-original", "data-full-url", "src"):
+        val = (img_tag.get(attr) or "").strip()
+        if val and not val.startswith("data:"):
+            return urljoin(base_url, val) if base_url else val
+    srcset = (img_tag.get("srcset") or img_tag.get("data-srcset") or "").strip()
+    if srcset:
+        parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
+        if parts:
+            ultima = parts[-1]
+            if not ultima.startswith("data:"):
+                return urljoin(base_url, ultima) if base_url else ultima
+    return ""
+
+
 def _extreure_enllacos_de_soup(soup, url_base, domini_base, filtres_ruta, urls_vistos_set):
     enllacos = []
     seccio_noticies = None
@@ -398,7 +418,6 @@ def _extreure_enllacos_de_soup(soup, url_base, domini_base, filtres_ruta, urls_v
         if any(bad in low for bad in PARAULES_URL_IGNORAR):
             continue
 
-        # Detectar enllaç de menú cap a la secció principal de notícies/agenda d'un ajuntament
         if not seccio_noticies and anchor_norm in ("noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura"):
             seccio_noticies = href_net
 
@@ -407,7 +426,6 @@ def _extreure_enllacos_de_soup(soup, url_base, domini_base, filtres_ruta, urls_v
         if href_net in urls_vistos_set or href_net in enllacos:
             continue
 
-        # Evitar índexs genèrics molt curts si busquem fitxes individuals
         path_parts = [p for p in urlparse(href_net).path.split("/") if p]
         if len(path_parts) <= 1 and any(low.endswith(s) for s in ("/noticies", "/noticias", "/agenda", "/actualitat", "/cultura")):
             if not seccio_noticies:
@@ -434,7 +452,6 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
             soup, url_base, domini_base, filtres_ruta, urls_vistos_set
         )
 
-        # Si és portada municipal i hem trobat l'enllaç a /noticies o /agenda, explorar també aquesta secció
         if font_cfg.get("es_municipal") and len(enllacos) < 3 and seccio_noticies and seccio_noticies != url_base:
             try:
                 r_sec = peticio_http(seccio_noticies, timeout=15)
@@ -481,10 +498,17 @@ def extreure_contingut_pagina(url):
     for prop in (("property", "og:image"), ("name", "twitter:image")):
         tag = soup.find("meta", attrs={prop[0]: prop[1]})
         if tag and tag.get("content"):
-            meta_imgs.append(urljoin(url, tag["content"].strip()))
+            u_m = urljoin(url, tag["content"].strip())
+            if not any(p in u_m.lower() for p in PARAULES_IMATGE_IGNORAR):
+                meta_imgs.append(u_m)
 
-    for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
+    for tag in soup(["script", "style", "nav", "footer", "aside", "form", "noscript"]):
         tag.decompose()
+    for soroll in soup.select(
+        ".navbar, .menu, .site-header, .site-footer, #footer, [class*='sidebar'], "
+        "[class*='related'], [class*='relacionad'], [class*='altres-noticies']"
+    ):
+        soroll.decompose()
 
     parsed = urlparse(url)
     asset_id = (parse_qs(parsed.query).get("p_r_p_assetEntryId") or [""])[0]
@@ -493,27 +517,64 @@ def extreure_contingut_pagina(url):
         contenidor = soup.find(id=asset_id).find_parent(class_=re.compile(r"asset-full-content|portlet-body"))
 
     if not contenidor:
-        for sel in (".asset-full-content", ".node__content", ".journal-content-article", ".entry-content", "article", "main"):
+        for sel in (
+            ".asset-full-content", "article", "main", ".node",
+            ".journal-content-article", ".entry-content", ".node__content"
+        ):
             bloc = soup.select_one(sel)
-            if bloc and len(bloc.get_text(strip=True)) > 150:
+            if bloc and len(bloc.get_text(strip=True)) > 140:
                 contenidor = bloc
                 break
     contenidor = contenidor or soup.body or soup
 
     candidates_img = []
-    for img in contenidor.find_all("img"):
-        src = (img.get("data-src") or img.get("data-lazy-src") or img.get("src") or "").strip()
-        if src and not src.startswith("data:"):
-            candidates_img.append(urljoin(url, src))
+    for zona in (contenidor, soup.body or soup):
+        for img in zona.find_all("img"):
+            u = _url_imatge_de_tag(img, base_url=url)
+            alt_txt = img.get("alt", "")
+            if u and not any(p in f"{u} {alt_txt}".lower() for p in PARAULES_IMATGE_IGNORAR):
+                candidates_img.append(u)
+
+        for source in zona.find_all("source"):
+            srcset = (source.get("srcset") or "").strip()
+            if srcset:
+                parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
+                if parts:
+                    u_s = urljoin(url, parts[-1])
+                    if not any(p in u_s.lower() for p in PARAULES_IMATGE_IGNORAR):
+                        candidates_img.append(u_s)
+
+        for a_tag in zona.find_all("a", href=True):
+            href = urljoin(url, a_tag["href"].strip())
+            low = href.lower().split("?")[0]
+            if low.endswith((".jpg", ".jpeg", ".png", ".webp")) or "/documents/" in low or "/sites/default/files/" in low:
+                if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
+                    candidates_img.append(href)
+
+        for elem_bg in zona.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
+            m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
+            if m_bg and m_bg.group(1):
+                u_bg = urljoin(url, m_bg.group(1).strip())
+                if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
+                    candidates_img.append(u_bg)
+
+        if candidates_img:
+            break
+
     candidates_img.extend(meta_imgs)
 
     imatges_valides = []
-    for u_img in dict.fromkeys(candidates_img):
+    img_headers = {
+        "Referer": url,
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    for u_img in dict.fromkeys(candidates_img)[:12]:
         try:
-            ri = peticio_http(u_img, timeout=12)
+            ri = peticio_http(u_img, extra_headers=img_headers, timeout=14)
             if ri.status_code == 200:
                 im_ok = validar_imatge(ri.content, u_img)
                 if im_ok:
+                    print(f"    [IMG WEB] Vàlida: {u_img[:75]} ({im_ok['ample']}x{im_ok['alt']} px)")
                     imatges_valides.append(im_ok)
                     if len(imatges_valides) >= 2:
                         break
@@ -557,10 +618,15 @@ Revisa cada element (`ITEM 1`, `ITEM 2`, etc.) i conserva ÚNICAMENT els que com
 4. **NO DUPLICAT:** No pot tractar d'un fet o programa que ja consti en aquest llistat recent d'UEP! Mallorca:
 {entrades_str}
 
-TASCA 2 — METADADES DE L'ARTICLE ÚNIC D'AQUESTA WEB:
+TASCA 2 — TITULAR PERIODÍSTIC, CATEGORIA, ETIQUETES I METADADES SEO:
 - Si **cap element** passa el filtre, retorna `"publicar": false` i `"items_valids": []`.
-- Si passa **1 sol element**, prepara metadades per a una notícia individual sobre aquest element.
+- Si passa **1 sol element**, prepara metadades per a una notícia individual.
 - Si passen **2 o més elements**, prepara metadades per a **UN ÚNIC ARTICLE AGRUPAT** que reuneixi totes les novetats culturals vigents de **{font_cfg['nom']}**.
+- **`"titol"`**: Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal amb noms o dades concretes, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense clickbait.
+- **`"categoria_slug"`**: Tria OBLIGATÒRIAMENT un sol slug d'aquesta llista exacta: `"musica"`, `"teatre"`, `"exposicions"`, `"literatura"`, `"cinema"`, `"cultura"`.
+- **`"etiquetes"`**: Genera OBLIGATÒRIAMENT entre 4 i 6 etiquetes rellevants en català (incloent sempre el municipi/institució, `"Mallorca"` i els temes o protagonistes principals, p. ex. `["Manacor", "Teatre", "Cultura", "Mallorca"]`).
+- **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
+- **Camps d'esdeveniment (ACF):** Només si el text indica expressament la data d'un acte futur o estrena, omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"`. Si no (o si agrupa diversos actes de dies diferents), deixa'ls buits `""`.
 - Escriu SEMPRE **"Palma"** (PROHIBIT "Palma de Mallorca").
 
 Retorna EXCLUSIVAMENT JSON vàlid:
@@ -608,31 +674,45 @@ Retorna EXCLUSIVAMENT JSON vàlid:
             f"{it['text'][:6500]}"
         )
     material_redaccio = "\n\n".join(blocs_filtrats)
+    titol_ref = meta.get("titol", "")
+    frase_clau = meta.get("frase_clau", "")
 
     if len(items_filtrats) == 1:
         instruccio_format = f"""
 Redacta una **notícia periodística individual** en català a partir EXCLUSIVAMENT d'aquesta novetat de **{font_cfg['nom']}** (avui és {data_avui_iso}).
-- Piràmide invertida i les 5W al primer paràgraf.
-- Subtítols <h2> descriptius i negretes <strong> a noms propis, municipis/espais de Mallorca i dates rellevants.
-- Inclou un sol enllaç HTML net cap a la font (<a href="{items_filtrats[0]['url']}" target="_blank" rel="noopener noreferrer">Més informació a {font_cfg['nom']}</a>).
-- Afegeix <h2>Dades pràctiques</h2> amb <ul><li>...</li></ul> NOMÉS si hi ha més d'un dia, més d'un horari o diversos actes programats.
+- **Piràmide invertida i 5W:** El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què. Si l'acte se celebra fora de Mallorca, destaca des del primer paràgraf els artistes, creadors o institucions de Mallorca que hi participen o l'impulsen.
+- **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4).
+- **Enllaç oficial:** Integra de manera natural un sol enllaç HTML net cap a la font (<a href="{items_filtrats[0]['url']}" target="_blank" rel="noopener noreferrer">Més informació a {font_cfg['nom']}</a>).
+- **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
+  * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
+  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, un concert puntual, una sola funció teatral o una única presentació de llibre), ni tampoc si és una novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació dins dels paràgrafs.
 """
     else:
         instruccio_format = f"""
 Redacta **UN ÚNIC ARTICLE PERIODÍSTIC AGRUPAT** en català que reuneixi les **{len(items_filtrats)} novetats culturals vigents** de **{font_cfg['nom']}** (avui és {data_avui_iso}).
-- Primer paràgraf (lead): resumeix de manera clara i directa el conjunt d'anuncis o propostes culturals recents de **{font_cfg['nom']}**.
-- Cos de l'article: dedica un bloc amb subtítol `<h2>...</h2>` a **cadascuna de les {len(items_filtrats)} novetats**, explicant tots els detalls rellevants (protagonistes, dates futures, espais, horaris, contingut) sense inventar res.
-- Al final de cada bloc `<h2>`, integra un enllaç HTML net cap al seu enllaç directe (`<a href="URL_DE_LA_NOVETAT" target="_blank" rel="noopener noreferrer">Fitxa i detalls a {font_cfg['nom']}</a>`).
+- **Primer paràgraf (lead):** Resumeix de manera directa i clara el conjunt d'anuncis o propostes culturals recents de **{font_cfg['nom']}** responent les 5W principals.
+- **Cos de l'article:** Dedica un bloc amb subtítol `<h2>...</h2>` a **cadascuna de les {len(items_filtrats)} novetats** (NO utilitzis H3 ni H4), explicant tots els detalls rellevants (protagonistes, dates futures, espais, horaris, contingut) sense inventar res.
+- **Enllaços directes:** Al final de cada bloc `<h2>`, integra un enllaç HTML net cap a la seva fitxa oficial (`<a href="URL_DE_LA_NOVETAT" target="_blank" rel="noopener noreferrer">Fitxa i detalls a {font_cfg['nom']}</a>`).
+- No afegeixis un bloc final redundant de `<h2>Dades pràctiques</h2>`, ja que les dades de cada proposta van dins del seu propi apartat `<h2>`.
 """
 
     prompt_f2 = f"""
-Actua com a periodista cultural del diari digital UEP! Mallorca.
+Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
+Redacta la notícia en català a partir del material proporcionat, aprofitant cada dada real del text original i humanitzant la redacció perquè la lectura sigui natural, àgil i fluida.
+
 {instruccio_format}
 
-REGLES ESTRICTES:
-- Zero palla retòrica, zero adjectius promocionals i zero dades inventades.
-- Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
-- Retorna **ÚNICAMENT codi HTML net** (`<p>`, `<h2>`, `<strong>`, `<ul>`, `<li>`, `<a>`), sense ```html, sense titular H1 inicial i sense imatges inserides.
+REGLES ESTRICTES D'EXACTITUD, ESTIL I ANTI-FARCIMENT (IDÈNTIQUES AL LECTOR DE CORREUS):
+- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original.
+- **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article.
+- **PROHIBIT CITAR METADADES INTERNES:** No esmentis MAI `DATA_METADADES_PAGINA`, noms de responsables de premsa ni referències a tràmits administratius electrònics.
+- **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
+- **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
+- **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
+- **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals de Mallorca i dates rellevants).
+- **HTML net:** Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (`<p>`, `<h2>`, `<strong>`, `<ul>`, `<li>`, `<a>`), sense ```html, sense titular H1 inicial, sense `<hr>` i sense imatges ni peus de foto inserits.
+
+Titular periodístic de referència: "{titol_ref}"
 """
     resp2, _ = generar_amb_fallback(
         MODELS_REDACCIO,
@@ -648,24 +728,101 @@ REGLES ESTRICTES:
     return meta, millor_img
 
 
-def publicar_a_wordpress(article, imatge):
+def obtenir_id_categoria_wp(slug):
+    slug_net = _norm_ascii(slug or "").replace(" ", "-")
+    for candidat in (slug_net, "cultura", "altres"):
+        if not candidat:
+            continue
+        try:
+            r = peticio_wp("GET", "/categories", params={"slug": candidat}, timeout=15)
+            if r is not None and r.status_code == 200 and r.json():
+                return [r.json()[0]["id"]]
+        except Exception:
+            pass
+    try:
+        r_all = peticio_wp("GET", "/categories", params={"per_page": 20}, timeout=15)
+        if r_all is not None and r_all.status_code == 200:
+            cats = [c for c in r_all.json() if c.get("slug") not in ("uncategorized", "sense-categoria")]
+            if cats:
+                return [cats[0]["id"]]
+    except Exception:
+        pass
+    return []
+
+
+def obtenir_o_crear_etiquetes(llista_noms):
+    ids = []
+    for nom in (llista_noms or []):
+        nom_net = normalitzar_toponim_palma(str(nom).strip())
+        if not nom_net:
+            continue
+        try:
+            r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=15)
+            if r is not None and r.status_code == 200:
+                coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
+                if coincidencies:
+                    ids.append(coincidencies[0]["id"])
+                    continue
+            r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=15)
+            if r_create is not None and r_create.status_code in (200, 201):
+                ids.append(r_create.json()["id"])
+        except Exception as e:
+            print(f"    Avís creant etiqueta '{nom_net}': {e}")
+    return list(dict.fromkeys(ids))
+
+
+def vincular_imatge_a_post(post_id, media_id):
+    if not (post_id and media_id):
+        return False
+    media_int = int(media_id)
+    try:
+        peticio_wp("POST", f"/media/{media_int}", json_data={"post": int(post_id)}, timeout=15)
+    except Exception:
+        pass
+
+    time.sleep(1)
+    r = peticio_wp(
+        "POST",
+        f"/posts/{int(post_id)}",
+        json_data={
+            "featured_media": media_int,
+            "meta": {"_thumbnail_id": str(media_int)},
+        },
+        timeout=25,
+    )
+    if r is not None and r.status_code == 200 and r.json().get("featured_media") == media_int:
+        return True
+    return False
+
+
+def disparar_wp_cron():
+    try:
+        requests.get(WP_CRON_URL, headers={"User-Agent": BROWSER_HEADERS["User-Agent"]}, timeout=10)
+    except Exception:
+        pass
+
+
+def publicar_a_wordpress(article, imatge, font_nom=""):
     titol = normalitzar_toponim_palma(article["titol"].strip())
     metadesc = normalitzar_toponim_palma(article["metadescripcio"].strip())
     contingut = re.sub(r"^```html\s*|\s*```$", "", article["contingut_html"], flags=re.IGNORECASE).strip()
+    contingut = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", contingut)
 
     soup = BeautifulSoup(contingut, "html.parser")
     for h1 in soup.find_all("h1"):
         h1.name = "h2"
+    for h_sub in soup.find_all(["h3", "h4"]):
+        h_sub.name = "h2"
     for img_tag in soup.find_all(["img", "figure"]):
         img_tag.decompose()
     contingut = str(soup)
 
-    cat_ids = []
-    for slug in (article.get("categoria_slug", "cultura"), "cultura"):
-        rc = peticio_wp("GET", "/categories", params={"slug": slug}, timeout=15)
-        if rc is not None and rc.status_code == 200 and rc.json():
-            cat_ids = [rc.json()[0]["id"]]
-            break
+    cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
+    llista_tags = list(article.get("etiquetes") or [])
+    if font_nom and not any(_norm_ascii(font_nom) in _norm_ascii(t) for t in llista_tags):
+        llista_tags.append(font_nom)
+    tag_ids = obtenir_o_crear_etiquetes(llista_tags)
+    print(f"    [CAT/TAGS] Categoria WP IDs: {cat_ids} ({article.get('categoria_slug')}) | Etiquetes IDs: {tag_ids} ({llista_tags})")
 
     media_id = None
     if imatge:
@@ -679,21 +836,31 @@ def publicar_a_wordpress(article, imatge):
         )
         if rm is not None and rm.status_code in (200, 201):
             media_id = rm.json().get("id")
+            print(f"    [IMG WP] Pujada correctament (Media ID: {media_id}, {imatge['ample']}x{imatge['alt']} px)")
+        else:
+            codi_m = rm.status_code if rm is not None else "sense resposta"
+            print(f"    [IMG WP] Avís error pujant imatge (HTTP {codi_m})")
+    else:
+        print("    [IMG WP] Cap imatge vàlida trobada a la pàgina d'origen.")
+
+    meta_dict = {
+        "_yoast_wpseo_focuskw": normalitzar_toponim_palma(article.get("frase_clau", "")),
+        "_yoast_wpseo_metadesc": metadesc,
+    }
+    if media_id:
+        meta_dict["_thumbnail_id"] = str(int(media_id))
 
     payload = {
         "title": titol,
         "content": contingut,
         "excerpt": metadesc,
-        "status": ESTAT_PUBLICACIO,
+        "status": "draft",
         "categories": cat_ids,
-        "meta": {
-            "_yoast_wpseo_focuskw": normalitzar_toponim_palma(article.get("frase_clau", "")),
-            "_yoast_wpseo_metadesc": metadesc,
-        },
+        "tags": tag_ids,
+        "meta": meta_dict,
     }
     if media_id:
         payload["featured_media"] = int(media_id)
-        payload["meta"]["_thumbnail_id"] = str(int(media_id))
 
     ev_data = (article.get("esdeveniment_data_iso") or "").replace("-", "")
     ev_hora = article.get("esdeveniment_hora_iso") or ""
@@ -703,7 +870,35 @@ def publicar_a_wordpress(article, imatge):
 
     rp = peticio_wp("POST", "/posts", json_data=payload, timeout=30)
     rp.raise_for_status()
-    print(f"  -> Publicada ({ESTAT_PUBLICACIO}): [{titol}] ID {rp.json().get('id')}")
+    dades = rp.json()
+    post_id = dades.get("id")
+
+    featured_actual = dades.get("featured_media") or 0
+    if media_id:
+        if int(featured_actual) != int(media_id):
+            ok = vincular_imatge_a_post(post_id, media_id)
+            print(f"    [IMG WP] Vinculació portada post {post_id}: {'OK' if ok else 'Revisar'}")
+        else:
+            try:
+                peticio_wp("POST", f"/media/{int(media_id)}", json_data={"post": int(post_id)}, timeout=15)
+            except Exception:
+                pass
+
+    if ESTAT_PUBLICACIO != "draft":
+        time.sleep(1)
+        update_pub = {
+            "status": ESTAT_PUBLICACIO,
+            "categories": cat_ids,
+            "tags": tag_ids,
+        }
+        if media_id:
+            update_pub["featured_media"] = int(media_id)
+        r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=25)
+        if r_pub is not None and r_pub.status_code == 200:
+            featured_actual = r_pub.json().get("featured_media") or featured_actual
+        disparar_wp_cron()
+
+    print(f"  -> Publicada ({ESTAT_PUBLICACIO}): [{titol}] ID {post_id} (Portada: {featured_actual or 'Cap'})")
 
 
 def executar_vigilancia():
@@ -725,7 +920,6 @@ def executar_vigilancia():
                 print(f"  {font_cfg['nom']}: {len(noves_urls)} enllaç(os) nou(s)")
                 fonts_amb_novetats.append((font_cfg, noves_urls))
 
-    # Mantenir l'ordre original de prioritat (CAIB, Consell, Teatre Principal, Es Baluard, IEB i ajuntaments)
     ordre_noms = {f["nom"]: idx for idx, f in enumerate(totes_fonts)}
     fonts_amb_novetats.sort(key=lambda x: ordre_noms.get(x[0]["nom"], 999))
 
@@ -758,7 +952,7 @@ def executar_vigilancia():
         try:
             article, imatge_destacada = redactar_article_agrupat_per_web(font_cfg, items_candidats, entrades_wp)
             if article:
-                publicar_a_wordpress(article, imatge_destacada)
+                publicar_a_wordpress(article, imatge_destacada, font_nom=font_cfg["nom"])
                 entrades_wp.insert(0, article["titol"])
                 webs_publicades += 1
         except Exception as e:
