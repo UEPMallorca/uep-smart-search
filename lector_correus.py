@@ -133,6 +133,33 @@ PARAMETRES_RASTREIG = {
     "mc_cid", "mc_eid", "fbclid", "gclid", "_hsenc", "_hsmi"
 }
 
+PATRONS_EMBARGAMENT_PREMSA = (
+    re.compile(
+        r"\b(?:not[ií]cia|nota(?:\s+de\s+pre(?:msa|nsa))?|informaci[oó]n?|comunicat|comunicado|contingut|contenido|material)\s+embargad[ao]s?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bembargad[ao]s?\s+(?:fins|hasta|until)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:sota|bajo|under)\s+embarg(?:ament|o)?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bembargo\s+(?:de\s+pre(?:msa|nsa)|informativo|informatiu|editorial)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:prohibit|prohibida|no)\s+(?:la\s+seva\s+)?(?:publicaci[oó]n?|difusi[oó]n?|publicar|difondre|difundir)\s+(?:fins|hasta|abans|antes)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\s*(?:\[?\s*embargad[ao]\s*\]?)\s*[:\-!]",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+)
+
 PATRONS_FARCIMENT_INSTITUCIONAL = (
     re.compile(
         r"^(?:tota\s+la\s+informaci[oó]|tots\s+els\s+detalls|el\s+programa\s+complet)\s+"
@@ -152,6 +179,21 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
         re.IGNORECASE,
     ),
 )
+
+
+def detectar_embargo_premsa(correu):
+    blocs_revisio = [
+        correu.get("assumpte") or "",
+        correu.get("cos_text") or "",
+        correu.get("adjunts_text") or "",
+        correu.get("textos_web") or "",
+    ]
+    text_complet = "\n".join(blocs_revisio)
+    for patro in PATRONS_EMBARGAMENT_PREMSA:
+        m = patro.search(text_complet)
+        if m:
+            return m.group(0).strip()
+    return ""
 
 
 def _normalitzar_sense_accents(text):
@@ -1077,6 +1119,10 @@ def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp)
     prompt_fase1 = f"""
 Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, ODT, enllaços, cartells o butlletins editorials).
 
+TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUBLICAR):
+- Revisa el text, els adjunts i qualsevol imatge o cartell adjunt. Si el correu indica expressament que la informació o nota de premsa és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR SOTA CAP CONCEPTE**.
+- En aquest cas, retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
+
 TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
 1) ACTES PRESENCIALS A MALLORCA:
    - S'accepten tots els actes culturals presencials (concerts, teatre, exposicions, fires, xerrades, presentacions) que tinguin lloc a MALLORCA.
@@ -1096,6 +1142,7 @@ TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
    - Convocatòries, premis culturals o beques obertes a creadors de Mallorca (`"cultura"`).
 
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
+- És una notícia embargada (`"es_embargada": true`).
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
 - Tracta exclusivament de política partidista, successos, esports o economia sense relació cultural.
 - És un acte presencial menor fora de Mallorca SENSE vinculació amb Mallorca ni rellevància nacional/internacional de primer nivell, o és un esdeveniment ja passat.
@@ -1103,7 +1150,7 @@ Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - Tracta del MATEIX acte, espectacle, llibre o nota de premsa que ja figura en aquest llistat d'UEP! Mallorca:
 {entrades_wp_str}
 
-TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true`):
+TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
 - **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal amb noms o dades concretes, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense clickbait.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
@@ -1114,6 +1161,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid:
 {{
+  "es_embargada": false,
   "es_noticia_cultural_mallorca": true,
   "motiu_descart": "",
   "categoria_slug": "cultura",
@@ -1155,7 +1203,12 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid:
     txt = (resp.text or "").strip()
     txt = re.sub(r"^```json\s*", "", txt, flags=re.IGNORECASE)
     txt = re.sub(r"\s*```$", "", txt)
-    return json.loads(txt)
+    dades = json.loads(txt)
+    if dades.get("es_embargada"):
+        dades["es_noticia_cultural_mallorca"] = False
+        if not dades.get("motiu_descart"):
+            dades["motiu_descart"] = "Notícia embargada (prohibit publicar)"
+    return dades
 
 
 def _fase2_redactar_article_periodistic(material_base, correu, metadades):
@@ -1223,6 +1276,14 @@ Titular periodístic de referència: "{titol_ref}"
 
 
 def processar_amb_gemini(correu, entrades_existents_wp):
+    motiu_embargo = detectar_embargo_premsa(correu)
+    if motiu_embargo:
+        return {
+            "es_embargada": True,
+            "es_noticia_cultural_mallorca": False,
+            "motiu_descart": f"Notícia embargada detectada ('{motiu_embargo}') — prohibit publicar",
+        }
+
     autor_cronica = detectar_autor_cronica(correu)
     if autor_cronica:
         return _processar_cronica_integra(correu, autor_cronica, entrades_existents_wp)
@@ -1238,7 +1299,7 @@ def processar_amb_gemini(correu, entrades_existents_wp):
         }
 
     metadades = _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp)
-    if not metadades.get("es_noticia_cultural_mallorca"):
+    if metadades.get("es_embargada") or not metadades.get("es_noticia_cultural_mallorca"):
         return metadades
 
     print(f"  [TITULAR PERIODÍSTIC] {metadades.get('titol', '')}")
@@ -1374,6 +1435,10 @@ def construir_payload_acf(article):
 
 
 def crear_entrada_wordpress(article, imatges_correu):
+    if article.get("es_embargada"):
+        print("  -> Bloquejat: intent de publicar notícia embargada.")
+        return ""
+
     es_cronica = bool(article.get("es_cronica_integra"))
     wp_author_id = article.get("wp_author_id")
 
@@ -1511,7 +1576,7 @@ def executar_lector():
 
         try:
             resultat = processar_amb_gemini(correu, entrades_wp)
-            if resultat.get("es_noticia_cultural_mallorca"):
+            if resultat.get("es_noticia_cultural_mallorca") and not resultat.get("es_embargada"):
                 resum_nova = crear_entrada_wordpress(resultat, correu["imatges"])
                 entrades_wp.insert(0, f"{correu['assumpte']} | {resum_nova}")
             else:
