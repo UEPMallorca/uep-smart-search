@@ -1,16 +1,9 @@
 name: Lector de Correus UEP! Mallorca
 
 on:
-  workflow_dispatch:
-    inputs:
-      ignorar_registre:
-        description: "Tornar a llegir correus recents encara que ja estiguin al registre?"
-        required: false
-        default: false
-        type: boolean
   schedule:
-    # Cada 2 hores entre les 08:00 i les 22:00 hora de Palma (07:00 a 21:00 UTC a l'hivern)
-    - cron: '0 7,9,11,13,15,17,19,21 * * *'
+    - cron: '30 7,9,12,14,17,19 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -28,11 +21,9 @@ jobs:
           python-version: '3.11'
 
       - name: Instal·lar dependències
-        run: |
-          python -m pip install --upgrade pip
-          pip install google-genai requests beautifulsoup4 pypdf python-docx Pillow
+        run: pip install requests beautifulsoup4 pillow google-genai pypdf python-docx
 
-      - name: Processar correus d'entrada
+      - name: Processar correus i publicar a WordPress
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WP_USER: ${{ secrets.WP_USER }}
@@ -40,15 +31,12 @@ jobs:
           IMAP_HOST: ${{ secrets.IMAP_HOST }}
           IMAP_USER: ${{ secrets.IMAP_USER }}
           IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
-          IGNORAR_REGISTRE: ${{ github.event.inputs.ignorar_registre || 'false' }}
         run: python lector_correus.py
 
       - name: Desar registre de correus processats
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          if [ -f correus_processats.json ]; then
-            git add correus_processats.json
-            git diff --staged --quiet || git commit -m "Actualitzar registre de correus processats"
-            git push
-          fi
+          git config user.name "UEP Bot"
+          git config user.email "hola@uepmallorca.app"
+          git add correus_processats.json
+          git commit -m "Actualitzar registre correus processats" || exit 0
+          git push
