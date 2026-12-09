@@ -2,11 +2,15 @@ name: Vigilant de Webs Culturals UEP! Mallorca
 
 on:
   schedule:
-    - cron: '45 7,15 * * *'
+    - cron: '0 10,17 * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: uep-repo-sync
+  cancel-in-progress: false
 
 jobs:
   vigilar-webs:
@@ -34,6 +38,7 @@ jobs:
         run: |
           git config user.name "UEP Bot"
           git config user.email "hola@uepmallorca.app"
-          git add urls_vigilades.json
+          git add *.json
           git commit -m "Actualitzar registre URLs vigilades" || exit 0
-          git push
+          git pull --rebase origin main
+          git push origin main
