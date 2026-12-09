@@ -3,6 +3,8 @@ import re
 import json
 import time
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime, timedelta
@@ -14,6 +16,12 @@ MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash-l
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
+
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ca-ES,ca;q=0.9,es;q=0.8,en;q=0.7",
+}
 
 IMATGES_FIXES = {
     "sabado": 74212,
@@ -71,6 +79,101 @@ MESOS_ES = {
     7: "julio", 8: "agosto", 9: "septiembre", 10: "octubre", 11: "noviembre", 12: "diciembre"
 }
 
+# Fonts directes de cartellera teatral per raspat en paral·lel
+FONTS_DIRECTES_TEATRE = [
+    {
+        "nom": "Teatre Principal de Palma",
+        "municipi": "Palma",
+        "url_llistat": "https://www.teatreprincipal.com/ca/",
+        "paraules_url": ["/espectacles/", "/obra/"],
+        "ignorar_url": ["/es/", "/en/", "/calendari", "/en-gira", "/guies-de-programaci"],
+        "dominis": ["www.teatreprincipal.com", "teatreprincipal.com"],
+    },
+    {
+        "nom": "Teatre Principal d'Inca",
+        "municipi": "Inca",
+        "url_llistat": "https://teatreprincipalinca.com/ca/temporada/temporada-25-26/",
+        "paraules_url": ["/esdeveniment/", "/espectacle/", "/obra/"],
+        "ignorar_url": ["/es/", "/cicles/"],
+        "dominis": ["teatreprincipalinca.com", "www.teatreprincipalinca.com"],
+    },
+    {
+        "nom": "Teatre de Manacor",
+        "municipi": "Manacor",
+        "url_llistat": "https://teatredemanacor.koobin.cat/",
+        "paraules_url": ["/ca/"],
+        "ignorar_url": [
+            "galetes", "paquets", "zona-personal", "abonament",
+            "ident_unica", "avis-legal", "privacitat", "condicions"
+        ],
+        "dominis": ["teatredemanacor.koobin.cat", "teatredemanacor.cat", "www.teatredemanacor.cat"],
+    },
+    {
+        "nom": "Auditòrium de Palma",
+        "municipi": "Palma",
+        "url_llistat": "https://auditoriumpalma.com/es/espectaculos/",
+        "paraules_url": ["/espectaculos/", "/espectacles/"],
+        "ignorar_url": ["/page/", "/categoria/", "/tag/"],
+        "dominis": ["auditoriumpalma.com", "www.auditoriumpalma.com"],
+    },
+    {
+        "nom": "Trui Teatre",
+        "municipi": "Palma",
+        "url_llistat": "https://truiteatre.es/eventos/",
+        "paraules_url": ["/evento/", "/eventos/"],
+        "ignorar_url": ["/categoria/", "/page/"],
+        "dominis": ["truiteatre.es", "www.truiteatre.es"],
+    },
+    {
+        "nom": "Teatre del Mar",
+        "municipi": "Palma",
+        "url_llistat": "https://www.teatredelmar.com/ca",
+        "paraules_url": ["/espectacle", "/programacio", "/ca/"],
+        "ignorar_url": ["/es/", "/en/", "galetes", "privacitat", "avis-legal", "zona-personal"],
+        "dominis": ["www.teatredelmar.com", "teatredelmar.com", "teatredelmar.koobin.com"],
+    },
+    {
+        "nom": "Teatre Municipal Xesc Forteza",
+        "municipi": "Palma",
+        "url_llistat": "https://cultura.palma.es/-/teatre-municipal-xesc-forteza/ca/",
+        "paraules_url": ["/teatre-municipal-xesc-forteza", "/espectacle", "/agenda", "/content/"],
+        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
+        "dominis": ["cultura.palma.es"],
+    },
+    {
+        "nom": "Teatre Municipal Mar i Terra",
+        "municipi": "Palma",
+        "url_llistat": "https://cultura.palma.es/teatre-mar-i-terra",
+        "paraules_url": ["/teatre-mar-i-terra", "/maruja-alfaro", "/espectacle", "/agenda", "/content/"],
+        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
+        "dominis": ["cultura.palma.es"],
+    },
+    {
+        "nom": "Teatre Municipal Catalina Valls",
+        "municipi": "Palma",
+        "url_llistat": "https://cultura.palma.es/-/teatre-municipal-catalina-valls-passeig-mallorca-/ca/",
+        "paraules_url": ["/teatre-municipal-catalina-valls", "/espectacle", "/agenda", "/content/"],
+        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
+        "dominis": ["cultura.palma.es"],
+    },
+    {
+        "nom": "Auditori d'Alcúdia",
+        "municipi": "Alcúdia",
+        "url_llistat": "https://www.auditorialcudia.net/programacio",
+        "paraules_url": ["/"],
+        "ignorar_url": ["/el-meu-compte", "/crear-compte", "/accedir", "/actualitat", "/l-auditori", "cookies", "legal"],
+        "dominis": ["www.auditorialcudia.net", "auditorialcudia.net"],
+    },
+    {
+        "nom": "Auditòrium Sa Màniga",
+        "municipi": "Sant Llorenç des Cardassar (Cala Millor)",
+        "url_llistat": "https://www.samaniga.es/es/activitats",
+        "paraules_url": ["/activitats/", "/activitat/", "/espectacle/"],
+        "ignorar_url": ["cookies", "legal", "privacidad"],
+        "dominis": ["www.samaniga.es", "samaniga.es"],
+    },
+]
+
 SALAS_MUSICA_PALMA = [
     "Es Gremi", "Auditorium de Palma (auditoriumpalma.com/ca/)", "Trui Teatre",
     "Teatre Principal de Palma", "Teatre Xesc Forteza",
@@ -79,30 +182,30 @@ SALAS_MUSICA_PALMA = [
 ]
 
 SALAS_MUSICA_PART_FORANA = [
-    "Factoria de So (Santa Maria)", "Auditori d'Alcúdia", "Teatre de Manacor (teatredemanacor.cat)",
+    "Factoria de So (Santa Maria)", "Auditori d'Alcúdia", "Teatre de Manacor (teatredemanacor.koobin.cat)",
     "Teatre Principal d'Inca", "Teatre de Lloseta", "Auditori de Porreres",
     "Auditori Sa Màniga (Cala Millor)", "Teatre d'Artà", "Teatre de Petra",
     "Espai 36 (Sant Llorenç)"
 ]
 
 SALAS_TEATRO_PALMA = [
-    "Teatre Principal de Palma (teatreprincipal.com)",
-    "Teatre del Mar (teatredelmar.com)",
-    "Auditorium de Palma (auditoriumpalma.com/ca/)",
-    "Teatre Xesc Forteza (palmacultura.cat)",
-    "Teatre Mar i Terra (palmacultura.cat)",
-    "Teatre Municipal Catalina Valls",
+    "Teatre Principal de Palma (teatreprincipal.com/ca/)",
+    "Teatre del Mar (teatredelmar.com/ca)",
+    "Auditorium de Palma (auditoriumpalma.com/es/espectaculos/)",
+    "Teatre Xesc Forteza (cultura.palma.es)",
+    "Teatre Mar i Terra (cultura.palma.es)",
+    "Teatre Municipal Catalina Valls (cultura.palma.es)",
     "Teatre Sans (teatresans.com)",
-    "Trui Teatre (truiteatre.es)",
+    "Trui Teatre (truiteatre.es/eventos/)",
     "Sala Assaig"
 ]
 
 SALAS_TEATRO_PART_FORANA = [
-    "Teatre de Manacor (teatredemanacor.cat)",
-    "Teatre Principal d'Inca (teatreprincipalinca.com)",
+    "Teatre de Manacor (teatredemanacor.koobin.cat)",
+    "Teatre Principal d'Inca (teatreprincipalinca.com/ca/temporada/temporada-25-26/)",
     "Teatre de Lloseta",
     "Teatre d'Artà (teatredarta.cat)",
-    "Auditori d'Alcúdia (auditorialcudia.net)",
+    "Auditori d'Alcúdia (auditorialcudia.net/programacio)",
     "Auditori de Porreres",
     "Auditori Sa Màniga (Cala Millor)",
     "Teatre de Petra",
@@ -163,11 +266,26 @@ ESPAIS_AGENDA_PALMA = [
 ]
 
 ESPAIS_AGENDA_PART_FORANA = [
-    "Teatre de Manacor (teatredemanacor.cat)", "Teatre Principal d'Inca",
+    "Teatre de Manacor (teatredemanacor.koobin.cat)", "Teatre Principal d'Inca",
     "Auditori d'Alcúdia", "Teatre de Lloseta", "Teatre d'Artà",
     "Auditori de Porreres", "Auditori Sa Màniga (Cala Millor)",
     "Factoria de So (Santa Maria)", "CCA Andratx (ccandratx.eu)", "Auditori de Peguera"
 ]
+
+PATRONS_FARCIMENT_INSTITUCIONAL = (
+    re.compile(
+        r"^(?:tota\s+la\s+informaci[oó]|tots\s+els\s+detalls|el\s+programa\s+complet)\s+"
+        r"(?:institucional|completa|detallada|addicional|del\s+cicle|de\s+l'esdeveniment)?\s*"
+        r"(?:es\s+troba|est[aà]|es\s+pot|es\s+poden)\s+"
+        r"(?:accessible|disponible|consultar|trobar)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:per\s+a\s+m[eé]s\s+informaci[oó]|m[eé]s\s+informaci[oó])\s*"
+        r"(?:,?\s*(?:podeu|es\s+pot)\s+(?:consultar|visitar|accedir)|a\s+(?:la\s+p[aà]gina|el\s+web|el\s+portal)|al\s+web)\b",
+        re.IGNORECASE,
+    ),
+)
 
 
 def normalitzar_toponim_palma(text):
@@ -186,8 +304,8 @@ def generar_amb_fallback(client, models, contents, config):
                 config=config
             )
         except Exception as e:
-            if "404" in str(e) or "NOT_FOUND" in str(e):
-                print(f"Avís: el model {model_name} no està disponible (404), provant següent opció...")
+            if "404" in str(e) or "NOT_FOUND" in str(e) or "503" in str(e) or "UNAVAILABLE" in str(e):
+                print(f"Avís: el model {model_name} no està disponible, provant següent opció...")
                 ultim_error = e
                 continue
             raise
@@ -236,19 +354,59 @@ def coincide_fecha(evento, fechas_objetivo):
     return False
 
 
-def extraer_ficha_web(url, max_chars=3000):
+def _url_fora_finestra(url, fechas_objetivo):
+    if not fechas_objetivo:
+        return False
+    m = re.search(r"(?:^|[-_/])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[-_/]|$)", url)
+    if not m:
+        return False
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        }
-        r = requests.get(url, headers=headers, timeout=15)
+        data_url = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date()
+        inici = fechas_objetivo[0].date()
+        fi = fechas_objetivo[-1].date()
+        return data_url < inici or data_url > fi
+    except ValueError:
+        return False
+
+
+def _peticio_get_segura(url, timeout=16):
+    for intent in range(2):
+        try:
+            try:
+                return requests.get(url, headers=BROWSER_HEADERS, timeout=timeout, allow_redirects=True, verify=True)
+            except requests.exceptions.SSLError:
+                return requests.get(url, headers=BROWSER_HEADERS, timeout=timeout, allow_redirects=True, verify=False)
+        except Exception:
+            if intent == 0:
+                time.sleep(1.2)
+            else:
+                raise
+
+
+def extraer_ficha_web(url, max_chars=3200):
+    try:
+        r = _peticio_get_segura(url, timeout=16)
         if r.status_code != 200:
             print(f"Avís HTTP {r.status_code} en {url}")
             return ""
         soup = BeautifulSoup(r.text, "html.parser")
-        for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
+        for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form", "dialog"]):
             tag.decompose()
-        contenedor = soup.find("main") or soup.find("article") or soup.body or soup
+        for soroll in soup.select(
+            "[class*='cookie'], [id*='cookie'], [class*='gdpr'], [id*='gdpr'], "
+            "[class*='legal-notice'], [class*='avis-legal'], [role='dialog'], "
+            "[class*='sidebar'], [class*='related']"
+        ):
+            soroll.decompose()
+
+        contenedor = None
+        for sel in (".espectacle", ".ficha", ".show-detail", ".asset-full-content", "article", "main", ".entry-content"):
+            cand = soup.select_one(sel)
+            if cand and len(cand.get_text(strip=True)) > 120:
+                contenedor = cand
+                break
+        contenedor = contenedor or soup.body or soup
+
         texto = contenedor.get_text(separator="\n", strip=True)
         lineas = [l.strip() for l in texto.splitlines() if len(l.strip()) > 2]
         return "\n".join(lineas)[:max_chars]
@@ -257,7 +415,77 @@ def extraer_ficha_web(url, max_chars=3000):
         return ""
 
 
-def extreure_cartelleres_directes(tipo):
+def _raspar_una_sala_teatre(sala_cfg, fechas_objetivo):
+    url_base = sala_cfg["url_llistat"]
+    dominis_ok = {d.lower() for d in sala_cfg.get("dominis", [])}
+    filtres = [p.lower() for p in sala_cfg.get("paraules_url", [])]
+    ignorar = [p.lower() for p in sala_cfg.get("ignorar_url", [])]
+
+    try:
+        r = _peticio_get_segura(url_base, timeout=16)
+        if r.status_code != 200:
+            return sala_cfg, ""
+
+        soup = BeautifulSoup(r.text, "html.parser")
+        for tag in soup(["script", "style", "nav", "footer", "noscript", "dialog"]):
+            tag.decompose()
+        for soroll in soup.select("[class*='cookie'], [id*='cookie'], [class*='gdpr'], [role='dialog']"):
+            soroll.decompose()
+
+        text_llistat = "\n".join(
+            l.strip() for l in soup.get_text("\n", strip=True).splitlines() if len(l.strip()) > 2
+        )[:6000]
+
+        enllacos = []
+        for a in soup.find_all("a", href=True):
+            href_abs = urljoin(url_base, a["href"].strip()).split("#")[0]
+            low = href_abs.lower()
+            if not href_abs.startswith(("http://", "https://")):
+                continue
+            if urlparse(href_abs).netloc.lower() not in dominis_ok:
+                continue
+            if href_abs.rstrip("/") == url_base.rstrip("/"):
+                continue
+            if any(bad in low for bad in ignorar):
+                continue
+            if filtres and not any(f in low for f in filtres):
+                continue
+            if _url_fora_finestra(href_abs, fechas_objetivo):
+                continue
+            if href_abs not in enllacos:
+                enllacos.append(href_abs)
+
+        fitxes_txt = []
+        for url_fitxa in enllacos[:14]:
+            txt = extraer_ficha_web(url_fitxa, max_chars=2600)
+            if len(txt) >= 100:
+                fitxes_txt.append(f"[FITXA OFICIAL: {url_fitxa}]\n{txt}")
+            time.sleep(0.3)
+
+        if fitxes_txt:
+            return sala_cfg, "\n\n".join(fitxes_txt)
+        if len(text_llistat) > 180:
+            return sala_cfg, f"[CARTELLERA GENERAL: {url_base}]\n{text_llistat}"
+        return sala_cfg, ""
+    except Exception as e:
+        print(f"  Avís cartellera teatre {sala_cfg['nom']}: {str(e)[:60]}")
+        return sala_cfg, ""
+
+
+def extreure_cartelleres_teatre_directes(fechas_objetivo):
+    print(f"Explorant en paral·lel {len(FONTS_DIRECTES_TEATRE)} cartelleres teatrals directes...")
+    blocs = []
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futurs = {executor.submit(_raspar_una_sala_teatre, s, fechas_objetivo): s for s in FONTS_DIRECTES_TEATRE}
+        for futur in as_completed(futurs):
+            sala_cfg, contingut = futur.result()
+            if contingut:
+                print(f"  -> {sala_cfg['nom']} ({sala_cfg['municipi']}): OK ({len(contingut)} caràcters)")
+                blocs.append(f"=== SALA TEATRAL: {sala_cfg['nom']} ({sala_cfg['municipi']}) | WEB: {sala_cfg['url_llistat']} ===\n{contingut}")
+    return "\n\n".join(blocs)
+
+
+def extreure_cartelleres_directes(tipo, fechas_objetivo):
     if tipo == "literatura_semana":
         fonts = [
             ("FUNDACIÓ MALLORCA LITERÀRIA (web oficial: https://www.mallorcaliteraria.cat/ca/agenda)", "https://www.mallorcaliteraria.cat/ca/agenda"),
@@ -279,6 +507,12 @@ def extreure_cartelleres_directes(tipo):
             blocs.append(f"=== CARTELLERA DIRECTA: {nom} ===\n{text}")
         else:
             print(f"  -> BUIT: no s'ha pogut llegir text directe de {url}")
+
+    if tipo in ("teatro_semana", "sabado", "domingo", "suplement_diumenge"):
+        bloc_teatres = extreure_cartelleres_teatre_directes(fechas_objetivo)
+        if bloc_teatres:
+            blocs.append(bloc_teatres)
+
     return "\n\n".join(blocs)
 
 
@@ -289,6 +523,10 @@ def limpiar_y_formatear_html(html):
     html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
     html = re.sub(r"\s*\[\d+(?:[\.,\s]+\d+)*\]", "", html)
     soup = BeautifulSoup(html, "html.parser")
+    for p in list(soup.find_all("p")):
+        text_p = p.get_text(" ", strip=True)
+        if text_p and len(text_p) <= 220 and any(patro.search(text_p) for patro in PATRONS_FARCIMENT_INSTITUCIONAL):
+            p.decompose()
     for a in soup.find_all("a"):
         a["target"] = "_blank"
         a["rel"] = "noopener noreferrer"
@@ -324,7 +562,7 @@ def configurar_formato(tipo):
         fechas = [hoy + timedelta(days=i) for i in range(7)]
         return (
             f"Teatre de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
-            f"Selecciona ÚNICAMENT teatre, dansa, monòlegs i arts escèniques entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta concerts.",
+            f"Selecciona ÚNICAMENT arts escèniques (teatre de text, dansa, circ, teatre familiar, musical teatral i monòlegs escènics) amb funció confirmada entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. DESCARTA ESTRICTAMENT concerts de música, tributs musicals, gales esportives i funcions fora d'aquests 7 dies (com les de 2027).",
             fechas
         )
     elif tipo == "exposiciones_semana":
@@ -536,7 +774,7 @@ def cargar_eventos_enriquecidos(fechas_objetivo, tipo):
     return enriquecidos
 
 
-def _fer_cerca_bloc(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, es_convocatoria=False):
+def _fer_cerca_bloc(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, es_convocatoria=False, nomes_teatre=False):
     salas_str = ", ".join(llista_sales)
     avui_str = datetime.now().strftime("%d/%m/%Y")
     any_actual = fechas_objetivo[0].year
@@ -549,6 +787,12 @@ FILTRE LITERARI ESTRICTE:
 - Cerca EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades sobre llibres.
 - PROHIBIT incloure obres de teatre, concerts, exposicions d'art o altres actes culturals.
 """
+    elif nomes_teatre:
+        restriccio_extra = """
+FILTRE ESCÈNIC ESTRICTE:
+- Cerca EXCLUSIVAMENT teatre de text, dansa, circ escènic, teatre familiar, musical teatral i monòlegs d'humor.
+- PROHIBIT incloure concerts de música pop/rock/tributs, recitals simfònics o gales no teatrals encara que se celebrin en un teatre o auditori.
+"""
 
     if es_convocatoria:
         regla_dates = f"""
@@ -560,7 +804,7 @@ REGLA CRÍTICA DE DATES:
         regla_dates = f"""
 REGLA CRÍTICA DE DATES:
 - Només són vàlids els actes dins aquestes dates exactes: {dies_permesos}.
-- DESCARTA qualsevol acte anterior a {avui_str} o d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
+- DESCARTA qualsevol acte anterior a {avui_str}, posterior a {fechas_objetivo[-1].strftime('%d/%m/%Y')} (mai funcions de 2027) o d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
 - Descarta qualsevol acte d'Eivissa, Menorca o Formentera.
 """
 
@@ -598,12 +842,12 @@ Si d'algun punt concret no hi ha programació confirmada, no t'inventis res.
     return response.text or ""
 
 
-def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, mida_bloc=3, es_convocatoria=False):
+def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, mida_bloc=3, es_convocatoria=False, nomes_teatre=False):
     resultats = []
     for bloc in dividir_en_blocs(llista_sales, mida=mida_bloc):
         res = _fer_cerca_bloc(
             client, disciplina, rang_dates, fechas_objetivo, zona, bloc,
-            nomes_literatura=nomes_literatura, es_convocatoria=es_convocatoria
+            nomes_literatura=nomes_literatura, es_convocatoria=es_convocatoria, nomes_teatre=nomes_teatre
         )
         if res:
             resultats.append(res)
@@ -616,7 +860,7 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
     else:
         rang_dates = f"entre el {fechas_objetivo[0].strftime('%d/%m/%Y')} i el {fechas_objetivo[-1].strftime('%d/%m/%Y')}"
 
-    cartelleres_directes = extreure_cartelleres_directes(tipo)
+    cartelleres_directes = extreure_cartelleres_directes(tipo, fechas_objetivo)
 
     if tipo == "suplement_diumenge":
         d_destacats = _fer_cerca_bloc(
@@ -627,7 +871,7 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
         )
         d_fires = _fer_cerca_bloc(
             client,
-            "fires als pobles de Mallorca, mercats artesanals, mostres gastronòmiques, ball de bot, trobades de xeremiers, glosa i festes populars",
+            "fires als pobles de Mallorca, mercats artesanals, mostres gastronòmiques, ball de bot, xeremiers, glosa i festes populars",
             rang_dates, fechas_objetivo, "Fires i cultura popular Mallorca",
             ["Fires i festes populars als municipis de Mallorca", "Ball de bot, xeremiers i glosa a Mallorca", "Mercats artesanals i fires tradicionals de Mallorca"]
         )
@@ -680,17 +924,20 @@ def cercar_agenda_externa(client, tipo, fechas_objetivo):
         disciplina = "concerts, festivals, jazz, clàssica i música en directe"
         sales_palma = SALAS_MUSICA_PALMA
         sales_forana = SALAS_MUSICA_PART_FORANA
+        es_teatre = False
     elif tipo == "teatro_semana":
         disciplina = "teatre, dansa, circ, monòlegs i arts escèniques"
         sales_palma = SALAS_TEATRO_PALMA
         sales_forana = SALAS_TEATRO_PART_FORANA
+        es_teatre = True
     else:
         disciplina = "cultura (concerts, teatre, dansa, exposicions, literatura, cinema i activitats familiars)"
         sales_palma = ESPAIS_AGENDA_PALMA
         sales_forana = ESPAIS_AGENDA_PART_FORANA
+        es_teatre = False
 
-    dossier_palma = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Palma", sales_palma, mida_bloc=3)
-    dossier_forana = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Part Forana", sales_forana, mida_bloc=3)
+    dossier_palma = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Palma", sales_palma, mida_bloc=3, nomes_teatre=es_teatre)
+    dossier_forana = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Part Forana", sales_forana, mida_bloc=3, nomes_teatre=es_teatre)
 
     return (
         f"--- CARTELLERES DIRECTES ---\n{cartelleres_directes}\n\n"
@@ -724,6 +971,13 @@ def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, t
         extra_bloc = """
 - BLOC DE LLIBRES RECOMANATS: A més de les presentacions i actes literaris de la setmana, dedica el darrer bloc <h2> (per exemple, "Darreres recomanacions literàries") a destacar els llibres recomanats, novetats o entrevistes recents marcats com a [RECOMANACIÓ LITERÀRIA] al dossier d'UEP! Mallorca, integrant-hi els seus enllaços naturals. No incloguis actes passats dins aquest bloc, només recomanacions de lectura o novetats editorials recents.
 """
+    elif tipo == "teatro_semana":
+        extra_bloc = """
+- RIGOR DE CARTELLERA ESCÈNICA (MOLT IMPORTANT):
+  * Prioritza les fitxes oficials extretes de les [CARTELLERES DIRECTES] dels teatres (Teatre Principal de Palma, Teatre Principal d'Inca, Teatre de Manacor, Auditòrium de Palma, Trui Teatre, Teatre del Mar, teatros municipals de Palma, Auditori d'Alcúdia i Sa Màniga) i les notícies/taquilla d'UEP! Mallorca.
+  * Verifica cada data abans d'escriure: només hi poden figurar funcions compreses estrictament dins dels 7 dies indicats ({dies_permesos}). Descarta qualsevol funció posterior (com estrenes de gener, febrer o març de 2027).
+  * Si una fitxa oficial té URL directa del teatre (i no és youthing ni un mitjà de comunicació), pots enllaçar-la de manera natural sobre el nom de la sala o de l'espectacle.
+"""
     elif tipo == "suplement_diumenge":
         extra_bloc = """
 - ESTRUCTURA OBLIGATÒRIA DEL SUPLEMENT DE DIUMENGE (4 BLOCS H2): Organitza el text en aquests 4 subtítols <h2> exactes:
@@ -747,15 +1001,15 @@ TRACTAMENT DE LA INFORMACIÓ I EXTENSIÓ OBLIGATÒRIA:
 - PRIORITAT UEP! MALLORCA: Inclou TOTS i CADA UN dels elements marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA UEP!] que encaixin amb les dates vàlides ({dies_permesos}) o que siguin exposicions confirmades com a vigents avui ({fecha_hoy}). NO n'ometis ni un sol.
 - Afegeix també TOTS els actes confirmats de les [CARTELLERES DIRECTES] i la [PROGRAMACIÓ EXTERNA] que caiguin dins d'aquestes dates ({dies_permesos}) o convocatòries obertes en el suplement de diumenge. Si un acte apareix a UEP! i també fora, fusiona'l mantenint SEMPRE l'enllaç d'UEP! Mallorca.
 {extra_bloc}- EXTENSIÓ PER ESPECTACLE (REGLA D'OR): Desenvolupa cada proposta principal en profunditat (4 o 5 frases ben construïdes per acte, formant un o dos paràgrafs propis per a cada espectacle rellevant). Explica de què tracta l'obra, concert, exposició, fira, convocatòria o llibre, qui l'interpreta, dirigeix o convoca, el context de la proposta, i integra-hi de manera fluida el dia exacte, l'hora (o termini), la sala o municipi i el preu o dotació si consta. PROHIBIT resumir, condensar o agrupar diversos espectacles en llistes curtes o frases telegràfiques.
-- Control de dates i disciplina: Descarta qualsevol acte anterior a {fecha_hoy} (llevat d'exposicions vigents o recomanacions literàries recents) i qualsevol acte d'Eivissa, Menorca o Formentera (llevat de convocatòries d'àmbit autonòmic balear dins el bloc de convocatòries del diumenge).
+- Control de dates i disciplina: Descarta qualsevol acte anterior a {fecha_hoy} (llevat d'exposicions vigents o recomanacions literàries recents), qualsevol acte posterior a {fechas_objetivo[-1].strftime('%d/%m/%Y')} (llevat de convocatòries obertes del suplement de diumenge) i qualsevol acte d'Eivissa, Menorca o Formentera.
 - Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives sense citar mai la font. Si un acte no té notícia a UEP!, remet únicament al nom de la sala/llibreria/museu/entitat (o a la seva web oficial si consta al dossier).
 - Mirada periodística i estructura: El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals. To clar, neutral i rigorós, sense primera persona.
 
 ESTIL DE REDACCIÓ:
 - Frases clares, dinàmiques i ben enllaçades.
-- Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre de la cultura", "oferta variada", "promet emocionar" o "experiència única".
+- Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre de la cultura", "oferta variada", "promet emocionar" o "experiència única". No acabis mai l'article amb frases formulàries del tipus "Tota la informació institucional es troba accessible...".
 - Noms propis, institucions i títols d'obres: mai traduïts ni adaptats; respecta l'original.
-- Integra els enllaços d'UEP! de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
+- Integra els enllaços d'UEP! o dels teatres oficials de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
 
 SEO I FORMATS (REGLES ESTRICTES):
 - Jerarquia de Subtítols (H2): Divideix el text en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
@@ -776,7 +1030,7 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
     respuesta = generar_amb_fallback(
         client,
         MODELS_REDACCIO,
-        dossier,
+        dossier[:55000],
         types.GenerateContentConfig(
             system_instruction=prompt_sistema,
             temperature=0.35,
