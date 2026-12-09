@@ -1,0 +1,44 @@
+name: Agenda Teatral Setmanal UEP! Mallorca
+
+on:
+  schedule:
+    - cron: '30 8 * * 4'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: uep-repo-sync
+  cancel-in-progress: false
+
+jobs:
+  agenda-teatre:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descarregar repositori
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instal·lar dependències
+        run: pip install requests beautifulsoup4 pillow google-genai
+
+      - name: Generar i publicar Agenda Teatral
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          WP_USER: ${{ secrets.WP_USER }}
+          WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
+        run: python agenda_teatre.py
+
+      - name: Desar HTML per a Mailchimp
+        run: |
+          git config user.name "UEP Bot"
+          git config user.email "hola@uepmallorca.app"
+          git add agenda_teatre_mailchimp.html
+          git commit -m "Actualitzar agenda teatral setmanal" || exit 0
+          git pull --rebase origin main
+          git push origin main
