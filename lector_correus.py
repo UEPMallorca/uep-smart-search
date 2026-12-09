@@ -3,10 +3,12 @@ import re
 import io
 import json
 import time
+import html as html_lib
 import hashlib
 import zipfile
 import imaplib
 import email
+import unicodedata
 import xml.etree.ElementTree as ET
 from email.header import decode_header
 from email.utils import parseaddr
@@ -30,6 +32,38 @@ FITXER_REGISTRE = "correus_processats.json"
 MAX_CORREUS_PER_EXECUCIO = 20
 IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 MAX_MIDA_IMATGE_PX = 1200
+
+# Autors de cròniques (es publiquen íntegrament sense modificar ni una paraula i amb la seva firma)
+AUTORS_CRONIQUES = [
+    {
+        "nom_canon": "Tino Martínez",
+        "alies": ["tino martínez", "tino martinez"],
+        "emails": [],
+        "nomes_signatura_text": True,  # Evita confondre notes de premsa reenviades des del teu correu
+        "wp_user_id": None,  # Es cerca automàticament a WordPress o pots posar el número d'ID fix
+    },
+    {
+        "nom_canon": "E. Soriano",
+        "alies": ["e. soriano", "eduard soriano", "e soriano"],
+        "emails": [],
+        "nomes_signatura_text": False,
+        "wp_user_id": None,
+    },
+    {
+        "nom_canon": "Antonio Miguel Morales",
+        "alies": ["antonio miguel morales", "antonio m. morales"],
+        "emails": [],
+        "nomes_signatura_text": False,
+        "wp_user_id": None,
+    },
+    {
+        "nom_canon": "Perico Gual",
+        "alies": ["perico gual", "pere gual"],
+        "emails": [],
+        "nomes_signatura_text": False,
+        "wp_user_id": None,
+    },
+]
 # --------------------
 
 MODELS_CLASSIFICACIO = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
@@ -98,6 +132,13 @@ PARAMETRES_RASTREIG = {
     "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
     "mc_cid", "mc_eid", "fbclid", "gclid", "_hsenc", "_hsmi"
 }
+
+
+def _normalitzar_sense_accents(text):
+    if not text:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", text.lower())
+    return "".join(c for c in nfkd if not unicodedata.combining(c)).strip()
 
 
 def normalitzar_toponim_palma(text):
@@ -270,6 +311,108 @@ def obtenir_entrades_recents_wp():
     except Exception as e:
         print(f"Avís obtenint entrades recents de WP: {e}")
     return entrades
+
+
+def obtenir_id_usuari_wp(autor_cfg):
+    if autor_cfg.get("wp_user_id"):
+        return int(autor_cfg["wp_user_id"])
+
+    noms_cerca = [autor_cfg["nom_canon"]] + autor_cfg.get("alies", [])
+    noms_norm = {_normalitzar_sense_accents(n) for n in noms_cerca if n}
+
+    usuaris_trobats = []
+    try:
+        r = peticio_wp("GET", "/users", params={"per_page": 100, "context": "edit"}, timeout=15)
+        if r is None or r.status_code != 200:
+            r = peticio_wp("GET", "/users", params={"per_page": 100}, timeout=15)
+        if r is not None and r.status_code == 200:
+            usuaris_trobats = r.json()
+    except Exception as e:
+        print(f"  Avís consultant usuaris de WordPress: {e}")
+
+    for u in usuaris_trobats:
+        uid = u.get("id")
+        candidats = [
+            u.get("name", ""),
+            u.get("slug", "").replace("-", " "),
+            u.get("username", ""),
+            f"{u.get('first_name', '')} {u.get('last_name', '')}".strip(),
+        ]
+        for c in candidats:
+            c_norm = _normalitzar_sense_accents(c)
+            if c_norm and (c_norm in noms_norm or any(al in c_norm for al in noms_norm)):
+                return int(uid)
+
+    return None
+
+
+def detectar_autor_cronica(correu):
+    nom_remitent, adreca_remitent = parseaddr(correu.get("remitent") or "")
+    remitent_norm = _normalitzar_sense_accents(f"{nom_remitent} {adreca_remitent}")
+    adreca_low = adreca_remitent.strip().lower()
+
+    assumpte_norm = _normalitzar_sense_accents(correu.get("assumpte") or "")
+    text_complet = f"{correu.get('cos_text', '')}\n{correu.get('adjunts_raw', '')}".strip()
+    text_norm = _normalitzar_sense_accents(text_complet)
+
+    for autor in AUTORS_CRONIQUES:
+        alies_norm = [_normalitzar_sense_accents(a) for a in ([autor["nom_canon"]] + autor.get("alies", []))]
+        emails_autor = [e.strip().lower() for e in autor.get("emails", [])]
+
+        # 1. Comprovar per remitent (excepte si està marcat nomes_signatura_text com Tino)
+        if not autor.get("nomes_signatura_text", False):
+            if adreca_low and adreca_low in emails_autor:
+                return autor
+            if any(al and al in remitent_norm for al in alies_norm):
+                return autor
+
+        # 2. Comprovar per signatura / autoria dins de l'assumpte o el text/adjunt
+        for al in alies_norm:
+            if not al:
+                continue
+            patro_autor = rf"(?:^|\b(?:per|por|de|cr[oò]nica\s+de|cr[ií]tica\s+de|text\s+de|firma:)\s+|\n\s*){re.escape(al)}(?:\s*$|\s*[.,;:\-\n])"
+            if re.search(patro_autor, f"{assumpte_norm}\n{text_norm}", flags=re.MULTILINE):
+                return autor
+
+    return None
+
+
+def _obtenir_text_original_cronica(correu):
+    """
+    Retorna el text íntegre de la crònica sense cap modificació de redacció:
+    si el cos del correu és curt i hi ha un adjunt (DOCX/ODT/PDF), agafa el text de l'adjunt.
+    """
+    cos = (correu.get("cos_text") or "").strip()
+    adjunt_net = (correu.get("adjunts_raw") or "").strip()
+    if adjunt_net and len(cos) < 260:
+        return adjunt_net
+    if cos and adjunt_net and len(adjunt_net) > len(cos) * 2:
+        return adjunt_net
+    return cos or adjunt_net
+
+
+def _convertir_cronica_a_html_integre(text_original, titol_entrada=""):
+    linies = [l.strip() for l in text_original.splitlines()]
+    paragrafs_nets = []
+    titol_norm = _normalitzar_sense_accents(titol_entrada)
+
+    for idx, linia in enumerate(linies):
+        if not linia:
+            continue
+        if linia == "--":
+            break
+        low = linia.lower()
+        if low.startswith((
+            "enviado desde mi ", "enviat des del meu ", "sent from my ",
+            "obteniu outlook", "descarga outlook"
+        )):
+            continue
+        # Evitar repetir la primera línia si ja s'ha agafat com a titular de l'entrada
+        if idx == 0 and titol_norm and _normalitzar_sense_accents(linia) == titol_norm:
+            continue
+        paragrafs_nets.append(f"<p>{html_lib.escape(linia)}</p>")
+
+    return "\n".join(paragrafs_nets)
 
 
 def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
@@ -678,6 +821,7 @@ def parsejar_correu(raw_bytes):
     text_pla = []
     text_html = []
     adjunts_text = []
+    adjunts_raw = []
     pdfs_escanejats = []
     imatges_adjunts = []
     imatges_inline_correu = []
@@ -704,6 +848,7 @@ def parsejar_correu(raw_bytes):
             txt_pdf, imgs_pdf = extreure_pdf_i_imatges(payload)
             imatges_adjunts.extend(imgs_pdf)
             if len(txt_pdf.strip()) >= 80:
+                adjunts_raw.append(txt_pdf.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf[:16000]}")
             else:
                 pdfs_escanejats.append(payload)
@@ -714,6 +859,7 @@ def parsejar_correu(raw_bytes):
             txt_doc, imgs_doc = extreure_docx_i_imatges(payload)
             imatges_adjunts.extend(imgs_doc)
             if txt_doc.strip():
+                adjunts_raw.append(txt_doc.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:16000]}")
         elif (
             content_type == "application/vnd.oasis.opendocument.text"
@@ -723,6 +869,7 @@ def parsejar_correu(raw_bytes):
             imatges_adjunts.extend(imgs_odt)
             if txt_odt.strip():
                 print(f"  [ADJUNT ODT] Llegit: '{filename or 'document.odt'}' ({len(txt_odt)} caràcters, {len(imgs_odt)} imatge/s)")
+                adjunts_raw.append(txt_odt.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:16000]}")
         elif content_type.startswith("image/"):
             img_ok = validar_imatge(payload, filename)
@@ -792,6 +939,7 @@ def parsejar_correu(raw_bytes):
         "web_remitent": web_remitent,
         "data": data_str,
         "cos_text": cos_text[:10000],
+        "adjunts_raw": "\n\n".join(adjunts_raw),
         "adjunts_text": "\n\n".join(adjunts_text),
         "textos_web": "\n\n".join(textos_web)[:22000],
         "enllacos": enllacos,
@@ -817,6 +965,94 @@ def _construir_material_base(correu):
         f"{correu['adjunts_text']}\n\n"
         f"{correu['textos_web']}"
     ).strip()
+
+
+def _processar_cronica_integra(correu, autor_cfg, entrades_existents_wp):
+    """
+    Processa una crònica d'autor (Tino Martínez, E. Soriano, Antonio Miguel Morales, Perico Gual):
+    - NO modifica ni reescriu el text original de l'autor.
+    - Utilitza Gemini únicament per extreure titular, categoria, frase clau, metadescripció i etiquetes Yoast.
+    - Assigna l'usuari d'autor corresponent a WordPress.
+    """
+    text_original = _obtenir_text_original_cronica(correu)
+    if len(re.findall(r"\b\w+\b", text_original)) < 35 and not correu["pdfs_escanejats"]:
+        return {
+            "es_noticia_cultural_mallorca": False,
+            "motiu_descart": f"Crònica de {autor_cfg['nom_canon']} sense text suficient",
+        }
+
+    entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
+    prompt_seo_cronica = f"""
+Aquest text és una CRÒNICA CULTURAL original escrita per **{autor_cfg['nom_canon']}** per a UEP! Mallorca.
+La teva única tasca és generar les metadades SEO de Yoast i comprovar que no estigui ja publicada.
+NO redactis el cos de l'article ni modifiquis el text de l'autor.
+
+1. Comprova si aquesta mateixa crònica ja figura en aquest llistat recent d'UEP! Mallorca:
+{entrades_wp_str}
+Si ja hi és, retorna `"es_noticia_cultural_mallorca": false` i indica-ho a `"motiu_descart"`.
+
+2. Si no és duplicada (`"es_noticia_cultural_mallorca": true`), extreu:
+- `"titol"`: Si l'assumpte del correu o la primera línia de la crònica ja és un titular clar de l'obra/espectacle/pel·lícula/concert, respecta'l fidelment (sense paraules com "Crònica:" o "Adjunt" davant, màxim 75 caràcters). Si no n'hi ha, proposa un titular periodístic fidel al text (màxim 65 caràcters).
+- `"categoria_slug"`: Una sola d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
+- `"frase_clau"`: Paraula o frase clau SEO de 2 a 4 paraules que aparegui al text original (respectant l'idioma en què estigui escrita la crònica).
+- `"metadescripcio"`: Meta descripció SEO de màxim 140 caràcters en el mateix idioma de la crònica que inclogui la `frase_clau`.
+- `"etiquetes"`: Llista de 3 a 5 etiquetes rellevants (incloent el nom de l'autor "{autor_cfg['nom_canon']}" i protagonistes/espais).
+
+Retorna EXCLUSIVAMENT un objecte JSON vàlid:
+{{
+  "es_noticia_cultural_mallorca": true,
+  "motiu_descart": "",
+  "categoria_slug": "cultura",
+  "titol": "...",
+  "frase_clau": "...",
+  "metadescripcio": "...",
+  "etiquetes": ["{autor_cfg['nom_canon']}", "Cultura", "Mallorca"]
+}}
+"""
+    material_cronica = (
+        f"AUTOR: {autor_cfg['nom_canon']}\n"
+        f"ASSUMPTE: {correu['assumpte']}\n\n"
+        f"{text_original[:18000]}"
+    )
+    contents = [material_cronica]
+    for pdf_bytes in correu["pdfs_escanejats"]:
+        contents.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
+
+    resp, _ = generar_amb_fallback(
+        MODELS_CLASSIFICACIO,
+        contents,
+        types.GenerateContentConfig(
+            system_instruction=prompt_seo_cronica,
+            temperature=0.1,
+            max_output_tokens=2048,
+            response_mime_type="application/json",
+        )
+    )
+    txt = (resp.text or "").strip()
+    txt = re.sub(r"^```json\s*", "", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\s*```$", "", txt)
+    metadades = json.loads(txt)
+
+    if not metadades.get("es_noticia_cultural_mallorca"):
+        return metadades
+
+    titol_final = (metadades.get("titol") or correu["assumpte"]).strip()
+    html_integre = _convertir_cronica_a_html_integre(text_original, titol_entrada=titol_final)
+
+    wp_author_id = obtenir_id_usuari_wp(autor_cfg)
+    if wp_author_id:
+        print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (Usuari WP ID: {wp_author_id}) | Text íntegre ({comptar_paraules_html(html_integre)} paraules)")
+    else:
+        print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (AVÍS: no s'ha trobat usuari a WordPress; es publicarà amb usuari per defecte)")
+
+    metadades["es_cronica_integra"] = True
+    metadades["autor_nom"] = autor_cfg["nom_canon"]
+    metadades["wp_author_id"] = wp_author_id
+    metadades["contingut_html"] = html_integre
+    metadades["esdeveniment_data_iso"] = ""
+    metadades["esdeveniment_hora_iso"] = ""
+    metadades["esdeveniment_lloc"] = ""
+    return metadades
 
 
 def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp):
@@ -964,6 +1200,10 @@ Titular periodístic de referència: "{titol_ref}"
 
 
 def processar_amb_gemini(correu, entrades_existents_wp):
+    autor_cronica = detectar_autor_cronica(correu)
+    if autor_cronica:
+        return _processar_cronica_integra(correu, autor_cronica, entrades_existents_wp)
+
     material_base = _construir_material_base(correu)
     bloc_contingut_real = f"{correu['cos_text']} {correu['adjunts_text']} {correu['textos_web']}".strip()
     paraules_font = len(re.findall(r"\b\w+\b", bloc_contingut_real))
@@ -1110,10 +1350,20 @@ def construir_payload_acf(article):
 
 
 def crear_entrada_wordpress(article, imatges_correu):
-    titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
-    metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
-    frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
-    contingut_final = netejar_html(article.get("contingut_html") or "")
+    es_cronica = bool(article.get("es_cronica_integra"))
+    wp_author_id = article.get("wp_author_id")
+
+    if es_cronica:
+        titol = (article.get("titol") or "").strip()
+        metadesc = (article.get("metadescripcio") or "").strip()
+        frase_clau = (article.get("frase_clau") or "").strip()
+        contingut_final = (article.get("contingut_html") or "").strip()
+    else:
+        titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
+        metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
+        frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
+        contingut_final = netejar_html(article.get("contingut_html") or "")
+
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
 
@@ -1140,6 +1390,8 @@ def crear_entrada_wordpress(article, imatges_correu):
         "tags": tag_ids,
         "meta": meta_dict,
     }
+    if wp_author_id:
+        payload["author"] = int(wp_author_id)
     if te_acf:
         payload["acf"] = acf_dict
     if media_id_principal:
@@ -1167,6 +1419,8 @@ def crear_entrada_wordpress(article, imatges_correu):
             "status": ESTAT_PUBLICACIO,
             "content": contingut_final,
         }
+        if wp_author_id:
+            update_pub["author"] = int(wp_author_id)
         if media_id_principal:
             update_pub["featured_media"] = int(media_id_principal)
         r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=25)
@@ -1179,7 +1433,8 @@ def crear_entrada_wordpress(article, imatges_correu):
         f" | ACF WP: data='{acf_guardat.get('data', '')}' / hora='{acf_guardat.get('hora', '')}' / lloc='{acf_guardat.get('lloc', '')}'"
         if te_acf else ""
     )
-    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {featured_actual or 'Cap'}{info_ev})")
+    info_autor = f" | Autor: {article.get('autor_nom', 'Redacció')}" if es_cronica else ""
+    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {featured_actual or 'Cap'}{info_autor}{info_ev})")
     return f"{titol} — {metadesc}"
 
 
