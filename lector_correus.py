@@ -40,7 +40,7 @@ AUTORS_CRONIQUES = [
         "alies": ["tino martínez", "tino martinez"],
         "emails": [],
         "nomes_signatura_text": True,  # Evita confondre notes de premsa reenviades des del teu correu
-        "wp_user_id": None,  # Es cerca automàticament a WordPress o pots posar el número d'ID fix
+        "wp_user_id": None,
     },
     {
         "nom_canon": "E. Soriano",
@@ -90,7 +90,7 @@ DOMINIS_ENLLAC_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
     "youtu.be", "tiktok.com", "linkedin.com", "whatsapp.com", "t.me",
     "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com",
-    "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com"
+    "images.acblnk.com", "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com"
 )
 
 DOMINIS_CORREU_GENERIC = (
@@ -105,7 +105,7 @@ PARAULES_ENLLAC_IGNORAR = (
     "cookies", "aviso-legal", "avis-legal", "legal", "gestionar-suscripcion",
     "proteccion-datos", "proteccio-dades", "webversion", "view-email",
     "ver-online", "browser", "mirror", "preferencias", "suscripcion",
-    "seu-electronica", "sede-electronica"
+    "seu-electronica", "sede-electronica", "/newform/", "/profile/"
 )
 
 TEXTOS_ENLLAC_IGNORAR = (
@@ -359,14 +359,12 @@ def detectar_autor_cronica(correu):
         alies_norm = [_normalitzar_sense_accents(a) for a in ([autor["nom_canon"]] + autor.get("alies", []))]
         emails_autor = [e.strip().lower() for e in autor.get("emails", [])]
 
-        # 1. Comprovar per remitent (excepte si està marcat nomes_signatura_text com Tino)
         if not autor.get("nomes_signatura_text", False):
             if adreca_low and adreca_low in emails_autor:
                 return autor
             if any(al and al in remitent_norm for al in alies_norm):
                 return autor
 
-        # 2. Comprovar per signatura / autoria dins de l'assumpte o el text/adjunt
         for al in alies_norm:
             if not al:
                 continue
@@ -378,10 +376,6 @@ def detectar_autor_cronica(correu):
 
 
 def _obtenir_text_original_cronica(correu):
-    """
-    Retorna el text íntegre de la crònica sense cap modificació de redacció:
-    si el cos del correu és curt i hi ha un adjunt (DOCX/ODT/PDF), agafa el text de l'adjunt.
-    """
     cos = (correu.get("cos_text") or "").strip()
     adjunt_net = (correu.get("adjunts_raw") or "").strip()
     if adjunt_net and len(cos) < 260:
@@ -407,7 +401,6 @@ def _convertir_cronica_a_html_integre(text_original, titol_entrada=""):
             "obteniu outlook", "descarga outlook"
         )):
             continue
-        # Evitar repetir la primera línia si ja s'ha agafat com a titular de l'entrada
         if idx == 0 and titol_norm and _normalitzar_sense_accents(linia) == titol_norm:
             continue
         paragrafs_nets.append(f"<p>{html_lib.escape(linia)}</p>")
@@ -968,12 +961,6 @@ def _construir_material_base(correu):
 
 
 def _processar_cronica_integra(correu, autor_cfg, entrades_existents_wp):
-    """
-    Processa una crònica d'autor (Tino Martínez, E. Soriano, Antonio Miguel Morales, Perico Gual):
-    - NO modifica ni reescriu el text original de l'autor.
-    - Utilitza Gemini únicament per extreure titular, categoria, frase clau, metadescripció i etiquetes Yoast.
-    - Assigna l'usuari d'autor corresponent a WordPress.
-    """
     text_original = _obtenir_text_original_cronica(correu)
     if len(re.findall(r"\b\w+\b", text_original)) < 35 and not correu["pdfs_escanejats"]:
         return {
@@ -1064,12 +1051,16 @@ Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, ODT
 TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
 1) ACTES PRESENCIALS A MALLORCA:
    - S'accepten tots els actes culturals presencials (concerts, teatre, exposicions, fires, xerrades, presentacions) que tinguin lloc a MALLORCA.
-2) ACTES PRESENCIALS FORA DE MALLORCA (altres illes, Península o estranger, com ara Milà, Madrid, Barcelona, etc.):
+2) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA:
    - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe i rellevant amb Mallorca**:
      * Participació d'artistes, companyies, músics, escriptors, comissaris o creadors mallorquins o residents a Mallorca.
      * Projectes, gires o exposicions impulsats, produïts o patrocinats per institucions o entitats de Mallorca (Consell de Mallorca, Ajuntament de Palma, Institut d'Estudis Baleàrics - IEB, Fundació Miró Mallorca, Es Baluard, Teatre Principal, etc.).
-   - **DESCARTA'LS** només si se celebren fora de Mallorca i **no tenen cap protagonista, creador ni institució de Mallorca**.
-3) NOVETATS CULTURALS I BUTLLETINS EDITORIALS ACCESSIBLES DES DE MALLORCA (SÍ QUE S'ACCEPTEN encara que l'editorial o plataforma sigui de fora):
+3) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA NACIONAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
+   - Grans premis i gales culturals de referència a Espanya (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, etc.).
+   - Grans festivals o cites culturals de primer nivell estatal (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid, etc.).
+   - Nomenaments, efemèrides o anuncis oficials d'institucions culturals estatals de primer ordre (Acadèmia de Cinema, RAE, SGAE, Ministeri de Cultura, etc.) amb impacte cultural general.
+   - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats (per exemple, un concert d'una sala de Madrid, una exposició municipal a València o una fira local peninsular) sense vinculació mallorquina ni rellevància nacional de primer ordre.
+4) NOVETATS CULTURALS I BUTLLETINS EDITORIALS ACCESSIBLES DES DE MALLORCA (SÍ QUE S'ACCEPTEN encara que l'editorial o plataforma sigui de fora):
    - Publicació o llançament de LLIBRES i BUTLLETINS O SELECCIONS TEMÀTIQUES D'EDITORIALS (categoria `"literatura"`).
    - Estrenes de cinema, documentals o sèries a PLATAFORMES DIGITALS o sales de Mallorca (`"cinema"`).
    - Llançaments de DISCOS o senzills musicals en plataformes digitals (`"musica"`).
@@ -1078,19 +1069,19 @@ TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
 - Tracta exclusivament de política partidista, successos, esports o economia sense relació cultural.
-- És un acte presencial fora de Mallorca SENSE cap relació amb artistes, creadors o institucions de Mallorca, o és un esdeveniment ja passat.
+- És un acte presencial menor fora de Mallorca SENSE vinculació amb Mallorca ni rellevància nacional/internacional de primer nivell, o és un esdeveniment ja passat.
 - No conté informació suficient de l'acte o notícia (per exemple, un correu buit on l'enllaç no s'ha pogut llegir).
 - Tracta del MATEIX acte, espectacle, llibre o nota de premsa que ja figura en aquest llistat d'UEP! Mallorca:
 {entrades_wp_str}
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal amb noms o dades concretes, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense clickbait. Si l'acte té lloc fora de Mallorca, reflecteix el protagonista o la institució mallorquina.
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal amb noms o dades concretes, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense clickbait.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
-- **Camps d'esdeveniment (ACF):**
+- **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
-  - Només si el text o cartell indica expressament la data d'un acte futur o estrena, omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` (ex: "Bars Sa Xispa, Es Racó i Tutto Pasta, Manacor" o "Palazzo Reale, Milà"). Si no, deixa'ls buits `""`.
+  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si l'acte se celebra fora de Mallorca (per exemple a Pamplona, Madrid o Milà) o no té agenda, deixa aquests tres camps buits `""`.
 
 Retorna EXCLUSIVAMENT un objecte JSON vàlid:
 {{
@@ -1153,7 +1144,9 @@ REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
 - **Fidelitat absoluta als detalls:** Si el text esmenta establiments concrets, carrers, repartiment d'actors o altres dates d'un cicle, han d'aparèixer TOTS amb exactitud.
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
-- **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què. Si l'acte se celebra fora de Mallorca (per exemple a Milà, Madrid o Barcelona), destaca des del primer paràgraf els artistes, creadors o institucions de Mallorca que hi participen o l'impulsen.
+- **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
+  * Si l'acte se celebra fora de Mallorca i compta amb artistes o institucions de Mallorca, destaca'ls des del primer paràgraf.
+  * Si es tracta d'un gran esdeveniment o premi cultural de rellevància nacional o internacional (com ara els Premis Goya, Premis Max, festivals estatals, etc.) sense participació mallorquina directa, enfoca el primer paràgraf directament en el fet noticiable nacional amb rigor periodístic.
 - **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
 - **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
 
@@ -1162,10 +1155,10 @@ ESTRUCTURA HTML NETA:
 - **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4).
 - **Llistes dins del cos:** Si la nota detalla diverses cites futures d'un cicle o programa, pots presentar-les amb una llista clara `<ul><li><strong>Data:</strong> descripció...</li></ul>`.
 - **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
-- **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals de Mallorca i dates rellevants).
+- **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals i dates rellevants).
 - **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
   * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
-  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, un concert puntual, una sola funció teatral o una única presentació de llibre), ni tampoc si és una novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació de manera natural dins dels paràgrafs de la notícia per no repetir dades.
+  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, una gala de premis puntual, un concert únic, una sola funció teatral o una única presentació de llibre), ni tampoc si és una novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació de manera natural dins dels paràgrafs de la notícia.
 - **Enllaç al web del remitent / entitat:** Revisa `ENLLAÇOS I WEB DEL REMITENT`. Si hi consta un enllaç explícit del correu o un domini web corporatiu del remitent, integra **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">text descriptiu en català</a>`) de manera natural dins d'un paràgraf del cos (o dins de `<h2>Dades pràctiques</h2>` només si l'article porta aquest bloc). Si s'indica "Cap enllaç extern detectat.", no posis cap enllaç.
 
 Titular periodístic de referència: "{titol_ref}"
