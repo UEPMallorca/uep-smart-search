@@ -7,7 +7,8 @@ on:
 
 permissions:
   contents: write
-  concurrency:
+
+concurrency:
   group: uep-repo-sync
   cancel-in-progress: false
 
@@ -37,9 +38,7 @@ jobs:
           THREADS_TOKEN: ${{ secrets.THREADS_TOKEN }}
         run: python difusio_xarxes.py
 
-      - name: Desar registre de publicacions
-        run: |
-          - name: Desar registre xarxes socials
+      - name: Desar registre xarxes socials
         run: |
           git config user.name "UEP Bot"
           git config user.email "hola@uepmallorca.app"
