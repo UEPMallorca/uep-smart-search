@@ -39,8 +39,11 @@ jobs:
 
       - name: Desar registre de publicacions
         run: |
+          - name: Desar registre xarxes socials
+        run: |
           git config user.name "UEP Bot"
           git config user.email "hola@uepmallorca.app"
-          git add xarxes_publicades.json
+          git add *.json
           git commit -m "Actualitzar registre xarxes socials" || exit 0
-          git push
+          git pull --rebase origin main
+          git push origin main
