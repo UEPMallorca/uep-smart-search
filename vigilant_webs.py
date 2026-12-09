@@ -18,6 +18,15 @@ from google.genai import types
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+
+def _extraure_url_real(valor):
+    if not valor:
+        return ""
+    txt = str(valor).strip()
+    m = re.search(r"https?://[^\s\]\)\"'>]+", txt)
+    return m.group(0) if m else txt
+
+
 # --- CONFIGURACIÓ ---
 ESTAT_PUBLICACIO = "publish"  # Canvia a "draft" si prefereixes revisar-les abans de publicar
 FITXER_REGISTRE_URLS = "urls_vigilades.json"
@@ -31,31 +40,31 @@ DIES_MAX_AGENDA_CURTA = 8  # Només funcions d'avui, demà i la setmana en curs 
 FONTS_INSTITUCIONALS = [
     {
         "nom": "CAIB - Govern de les Illes Balears",
-        "url_llistat": "[https://www.caib.es/webgoib](https://www.caib.es/webgoib)",
+        "url_llistat": "https://www.caib.es/webgoib",
         "paraules_url": ["/webgoib/w/", "/webgoib/ca/w/", "/webgoib/es/w/", "/sites/"],
     },
     {
         "nom": "Consell de Mallorca",
-        "url_llistat": "[https://www.conselldemallorca.es/noticies](https://www.conselldemallorca.es/noticies)",
+        "url_llistat": "https://www.conselldemallorca.es/noticies",
         "paraules_url": ["/content/", "assetentryid", "/noticia", "/actualitat"],
     },
     {
         "nom": "Teatre Principal de Palma",
-        "url_llistat": "[https://www.teatreprincipal.com/ca/](https://www.teatreprincipal.com/ca/)",
+        "url_llistat": "https://www.teatreprincipal.com/ca/",
         "paraules_url": ["/espectacles/", "/obra/"],
         "ignorar_url": ["/es/", "/en/", "/calendari", "/en-gira", "/guies-de-programaci"],
         "es_teatre": True,
     },
     {
         "nom": "Teatre Principal d'Inca",
-        "url_llistat": "[https://teatreprincipalinca.com/](https://teatreprincipalinca.com/)",
+        "url_llistat": "https://teatreprincipalinca.com/",
         "paraules_url": ["/esdeveniment/", "/espectacle/", "/obra/"],
         "ignorar_url": ["/es/", "/temporada/", "/cicles/"],
         "es_teatre": True,
     },
     {
         "nom": "Teatre de Manacor",
-        "url_llistat": "[https://teatredemanacor.cat/](https://teatredemanacor.cat/)",
+        "url_llistat": "https://teatredemanacor.cat/",
         "paraules_url": ["/espectacle", "/obra", "/esdeveniment", "koobin.cat/ca/"],
         "ignorar_url": ["galetes", "paquets", "zona-personal", "abonament", "ident_unica"],
         "dominis_extra": ["teatredemanacor.koobin.cat"],
@@ -63,79 +72,79 @@ FONTS_INSTITUCIONALS = [
     },
     {
         "nom": "Es Baluard Museu",
-        "url_llistat": "[https://www.esbaluard.org/exposicions/](https://www.esbaluard.org/exposicions/)",
+        "url_llistat": "https://www.esbaluard.org/exposicions/",
         "paraules_url": ["/exposicions/", "/activitats/"],
     },
     {
         "nom": "Institut d'Estudis Baleàrics (IEB)",
-        "url_llistat": "[https://www.iebalearics.org/ca/noticies/](https://www.iebalearics.org/ca/noticies/)",
+        "url_llistat": "https://www.iebalearics.org/ca/noticies/",
         "paraules_url": ["/noticies/", "/noticia/"],
     },
 ]
 
 # Ajuntaments de Mallorca (sense Ajuntament de Palma)
 MUNICIPIS_MALLORCA = [
-    ("Ajuntament d'Alaró", "[https://ajalaro.net/ca](https://ajalaro.net/ca)"),
-    ("Ajuntament d'Alcúdia", "[https://www.alcudia.net/](https://www.alcudia.net/)"),
-    ("Ajuntament d'Algaida", "[https://ajalgaida.net/ca](https://ajalgaida.net/ca)"),
-    ("Ajuntament d'Andratx", "[https://www.andratx.net/ca](https://www.andratx.net/ca)"),
-    ("Ajuntament d'Ariany", "[https://ajariany.net/ca](https://ajariany.net/ca)"),
-    ("Ajuntament d'Artà", "[https://www.arta.cat/](https://www.arta.cat/)"),
-    ("Ajuntament de Banyalbufar", "[https://ajbanyalbufar.net/ca](https://ajbanyalbufar.net/ca)"),
-    ("Ajuntament de Binissalem", "[https://www.ajbinissalem.net/](https://www.ajbinissalem.net/)"),
-    ("Ajuntament de Búger", "[https://ajbuger.net/ca](https://ajbuger.net/ca)"),
-    ("Ajuntament de Bunyola", "[https://ajbunyola.net/ca](https://ajbunyola.net/ca)"),
-    ("Ajuntament de Calvià", "[https://www.calvia.com/](https://www.calvia.com/)"),
-    ("Ajuntament de Campanet", "[https://ajcampanet.net/ca](https://ajcampanet.net/ca)"),
-    ("Ajuntament de Campos", "[https://ajcampos.net/ca](https://ajcampos.net/ca)"),
-    ("Ajuntament de Capdepera", "[https://www.ajcapdepera.net/ca](https://www.ajcapdepera.net/ca)"),
-    ("Ajuntament de Consell", "[https://ajconsell.net/ca](https://ajconsell.net/ca)"),
-    ("Ajuntament de Costitx", "[https://www.ajcostitx.net/ca](https://www.ajcostitx.net/ca)"),
-    ("Ajuntament de Deià", "[https://www.ajdeia.net/ca](https://www.ajdeia.net/ca)"),
-    ("Ajuntament d'Escorca", "[https://ajescorca.net/ca](https://ajescorca.net/ca)"),
-    ("Ajuntament d'Esporles", "[https://ajesporles.net/ca](https://ajesporles.net/ca)"),
-    ("Ajuntament d'Estellencs", "[https://www.ajestellencs.net/ca](https://www.ajestellencs.net/ca)"),
-    ("Ajuntament de Felanitx", "[https://www.felanitx.org/](https://www.felanitx.org/)"),
-    ("Ajuntament de Fornalutx", "[https://www.ajfornalutx.net/ca](https://www.ajfornalutx.net/ca)"),
-    ("Ajuntament d'Inca", "[https://incaciutat.com/](https://incaciutat.com/)"),
-    ("Ajuntament de Lloret de Vistalegre", "[https://www.ajlloretdevistalegre.net/ca](https://www.ajlloretdevistalegre.net/ca)"),
-    ("Ajuntament de Lloseta", "[https://www.ajlloseta.net/ca](https://www.ajlloseta.net/ca)"),
-    ("Ajuntament de Llubí", "[https://www.ajllubi.net/ca](https://www.ajllubi.net/ca)"),
-    ("Ajuntament de Llucmajor", "[https://www.llucmajor.org/ca](https://www.llucmajor.org/ca)"),
-    ("Ajuntament de Manacor", "[https://www.manacor.org/ca](https://www.manacor.org/ca)"),
-    ("Ajuntament de Mancor de la Vall", "[https://ajmancordelavall.net/ca](https://ajmancordelavall.net/ca)"),
-    ("Ajuntament de Maria de la Salut", "[https://ajmariadelasalut.net/ca](https://ajmariadelasalut.net/ca)"),
-    ("Ajuntament de Marratxí", "[https://www.marratxi.es/](https://www.marratxi.es/)"),
-    ("Ajuntament de Montuïri", "[https://ajmontuiri.net/ca](https://ajmontuiri.net/ca)"),
-    ("Ajuntament de Muro", "[https://ajmuro.net/ca](https://ajmuro.net/ca)"),
-    ("Ajuntament de Petra", "[https://ajpetra.net/ca](https://ajpetra.net/ca)"),
-    ("Ajuntament de Pollença", "[https://ajpollenca.net/ca](https://ajpollenca.net/ca)"),
-    ("Ajuntament de Porreres", "[https://ajporreres.net/ca](https://ajporreres.net/ca)"),
-    ("Ajuntament de Puigpunyent", "[https://ajpuigpunyent.net/ca](https://ajpuigpunyent.net/ca)"),
-    ("Ajuntament de Sa Pobla", "[https://sapobla.cat/ca](https://sapobla.cat/ca)"),
-    ("Ajuntament de Sant Joan", "[https://ajsantjoan.net/ca](https://ajsantjoan.net/ca)"),
-    ("Ajuntament de Sant Llorenç des Cardassar", "[https://ajsantllorenc.net/ca](https://ajsantllorenc.net/ca)"),
-    ("Ajuntament de Santa Eugènia", "[https://ajsantaeugenia.net/ca](https://ajsantaeugenia.net/ca)"),
-    ("Ajuntament de Santa Margalida", "[https://ajsantamargalida.net/ca](https://ajsantamargalida.net/ca)"),
-    ("Ajuntament de Santa Maria del Camí", "[https://ajsantamariadelcami.net/ca](https://ajsantamariadelcami.net/ca)"),
-    ("Ajuntament de Santanyí", "[https://ajsantanyi.net/ca](https://ajsantanyi.net/ca)"),
-    ("Ajuntament de Selva", "[https://ajselva.net/ca](https://ajselva.net/ca)"),
-    ("Ajuntament de Sencelles", "[https://ajsencelles.net/ca](https://ajsencelles.net/ca)"),
-    ("Ajuntament de Ses Salines", "[https://ajsessalines.net/ca](https://ajsessalines.net/ca)"),
-    ("Ajuntament de Sineu", "[https://ajsineu.net/ca](https://ajsineu.net/ca)"),
-    ("Ajuntament de Sóller", "[https://www.soller.es/](https://www.soller.es/)"),
-    ("Ajuntament de Son Servera", "[https://www.sonservera.es/](https://www.sonservera.es/)"),
-    ("Ajuntament de Valldemossa", "[https://ajvalldemossa.net/ca](https://ajvalldemossa.net/ca)"),
-    ("Ajuntament de Vilafranca de Bonany", "[https://ajvilafrancadebonany.net/ca](https://ajvilafrancadebonany.net/ca)"),
+    ("Ajuntament d'Alaró", "https://ajalaro.net/ca"),
+    ("Ajuntament d'Alcúdia", "https://www.alcudia.net/"),
+    ("Ajuntament d'Algaida", "https://ajalgaida.net/ca"),
+    ("Ajuntament d'Andratx", "https://www.andratx.net/ca"),
+    ("Ajuntament d'Ariany", "https://ajariany.net/ca"),
+    ("Ajuntament d'Artà", "https://www.arta.cat/"),
+    ("Ajuntament de Banyalbufar", "https://ajbanyalbufar.net/ca"),
+    ("Ajuntament de Binissalem", "https://www.ajbinissalem.net/"),
+    ("Ajuntament de Búger", "https://ajbuger.net/ca"),
+    ("Ajuntament de Bunyola", "https://ajbunyola.net/ca"),
+    ("Ajuntament de Calvià", "https://www.calvia.com/"),
+    ("Ajuntament de Campanet", "https://ajcampanet.net/ca"),
+    ("Ajuntament de Campos", "https://ajcampos.net/ca"),
+    ("Ajuntament de Capdepera", "https://www.ajcapdepera.net/ca"),
+    ("Ajuntament de Consell", "https://ajconsell.net/ca"),
+    ("Ajuntament de Costitx", "https://www.ajcostitx.net/ca"),
+    ("Ajuntament de Deià", "https://www.ajdeia.net/ca"),
+    ("Ajuntament d'Escorca", "https://ajescorca.net/ca"),
+    ("Ajuntament d'Esporles", "https://ajesporles.net/ca"),
+    ("Ajuntament d'Estellencs", "https://www.ajestellencs.net/ca"),
+    ("Ajuntament de Felanitx", "https://www.felanitx.org/"),
+    ("Ajuntament de Fornalutx", "https://www.ajfornalutx.net/ca"),
+    ("Ajuntament d'Inca", "https://incaciutat.com/"),
+    ("Ajuntament de Lloret de Vistalegre", "https://www.ajlloretdevistalegre.net/ca"),
+    ("Ajuntament de Lloseta", "https://www.ajlloseta.net/ca"),
+    ("Ajuntament de Llubí", "https://www.ajllubi.net/ca"),
+    ("Ajuntament de Llucmajor", "https://www.llucmajor.org/ca"),
+    ("Ajuntament de Manacor", "https://www.manacor.org/ca"),
+    ("Ajuntament de Mancor de la Vall", "https://ajmancordelavall.net/ca"),
+    ("Ajuntament de Maria de la Salut", "https://ajmariadelasalut.net/ca"),
+    ("Ajuntament de Marratxí", "https://www.marratxi.es/"),
+    ("Ajuntament de Montuïri", "https://ajmontuiri.net/ca"),
+    ("Ajuntament de Muro", "https://ajmuro.net/ca"),
+    ("Ajuntament de Petra", "https://ajpetra.net/ca"),
+    ("Ajuntament de Pollença", "https://ajpollenca.net/ca"),
+    ("Ajuntament de Porreres", "https://ajporreres.net/ca"),
+    ("Ajuntament de Puigpunyent", "https://ajpuigpunyent.net/ca"),
+    ("Ajuntament de Sa Pobla", "https://sapobla.cat/ca"),
+    ("Ajuntament de Sant Joan", "https://ajsantjoan.net/ca"),
+    ("Ajuntament de Sant Llorenç des Cardassar", "https://ajsantllorenc.net/ca"),
+    ("Ajuntament de Santa Eugènia", "https://ajsantaeugenia.net/ca"),
+    ("Ajuntament de Santa Margalida", "https://ajsantamargalida.net/ca"),
+    ("Ajuntament de Santa Maria del Camí", "https://ajsantamariadelcami.net/ca"),
+    ("Ajuntament de Santanyí", "https://ajsantanyi.net/ca"),
+    ("Ajuntament de Selva", "https://ajselva.net/ca"),
+    ("Ajuntament de Sencelles", "https://ajsencelles.net/ca"),
+    ("Ajuntament de Ses Salines", "https://ajsessalines.net/ca"),
+    ("Ajuntament de Sineu", "https://ajsineu.net/ca"),
+    ("Ajuntament de Sóller", "https://www.soller.es/"),
+    ("Ajuntament de Son Servera", "https://www.sonservera.es/"),
+    ("Ajuntament de Valldemossa", "https://ajvalldemossa.net/ca"),
+    ("Ajuntament de Vilafranca de Bonany", "https://ajvilafrancadebonany.net/ca"),
 ]
 # --------------------
 
 MODELS_CLASSIFICACIO = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
 
-WP_BASE_URL = "[https://uepmallorca.app/wp-json/wp/v2](https://uepmallorca.app/wp-json/wp/v2)"
-WP_ALT_BASE_URL = "[https://uepmallorca.app/index.php?rest_route=/wp/v2](https://uepmallorca.app/index.php?rest_route=/wp/v2)"
-WP_CRON_URL = "[https://uepmallorca.app/wp-cron.php?doing_wp_cron](https://uepmallorca.app/wp-cron.php?doing_wp_cron)"
+WP_BASE_URL = _extraure_url_real("https://uepmallorca.app/wp-json/wp/v2")
+WP_ALT_BASE_URL = _extraure_url_real("https://uepmallorca.app/index.php?rest_route=/wp/v2")
+WP_CRON_URL = _extraure_url_real("https://uepmallorca.app/wp-cron.php?doing_wp_cron")
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
 
 BROWSER_HEADERS = {
@@ -225,6 +234,7 @@ def _eliminar_paragrafs_farciment_institucional(soup):
 
 
 def netejar_url(url):
+    url = _extraure_url_real(url)
     if not url:
         return ""
     try:
@@ -258,13 +268,14 @@ def _es_url_index_generic(url):
 
 
 def peticio_http(url, extra_headers=None, timeout=18):
+    url_neta = _extraure_url_real(url)
     headers = dict(BROWSER_HEADERS)
     if extra_headers:
         headers.update(extra_headers)
     try:
-        return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, verify=True)
+        return requests.get(url_neta, headers=headers, timeout=timeout, allow_redirects=True, verify=True)
     except requests.exceptions.SSLError:
-        return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, verify=False)
+        return requests.get(url_neta, headers=headers, timeout=timeout, allow_redirects=True, verify=False)
 
 
 def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=30):
@@ -324,7 +335,7 @@ def carregar_registre_urls():
             with open(FITXER_REGISTRE_URLS, "r", encoding="utf-8") as f:
                 dades = json.load(f)
                 if isinstance(dades, list):
-                    return dades
+                    return [_extraure_url_real(u) for u in dades if u]
         except Exception:
             pass
     return []
@@ -352,11 +363,16 @@ def obtenir_entrades_recents_wp():
 
 
 def construir_llista_fonts():
-    totes_fonts = list(FONTS_INSTITUCIONALS)
+    totes_fonts = []
+    for inst in FONTS_INSTITUCIONALS:
+        copia = dict(inst)
+        copia["url_llistat"] = _extraure_url_real(copia.get("url_llistat", ""))
+        totes_fonts.append(copia)
+
     for nom_aj, url_aj in MUNICIPIS_MALLORCA:
         totes_fonts.append({
             "nom": nom_aj,
-            "url_llistat": url_aj,
+            "url_llistat": _extraure_url_real(url_aj),
             "paraules_url": list(PARAULES_URL_NOTICIA_MUNICIPAL),
             "es_municipal": True,
         })
@@ -485,7 +501,7 @@ def _extreure_enllacos_de_soup(soup, url_base, dominis_permesos, filtres_ruta, u
 
 
 def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
-    url_base = font_cfg["url_llistat"]
+    url_base = _extraure_url_real(font_cfg["url_llistat"])
     dominis_permesos = {urlparse(url_base).netloc.lower()}
     for d_extra in font_cfg.get("dominis_extra", []):
         dominis_permesos.add(d_extra.lower())
@@ -524,6 +540,7 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
 
 
 def extreure_contingut_pagina(url):
+    url = _extraure_url_real(url)
     r = peticio_http(url, timeout=18)
     if r.status_code != 200:
         return "", None
