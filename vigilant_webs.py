@@ -31,7 +31,7 @@ def _extraure_url_real(valor):
 ESTAT_PUBLICACIO = "publish"  # Canvia a "draft" si prefereixes revisar-les abans de publicar
 FITXER_REGISTRE_URLS = "urls_vigilades.json"
 MAX_ENLLACOS_EXPLORAR_PER_WEB = 8
-MAX_ENLLACOS_EXPLORAR_TEATRE = 12
+MAX_ENLLACOS_EXPLORAR_TEATRE = 25
 MAX_WEBS_PUBLICAR_PER_TANDA = 10
 MAX_MIDA_IMATGE_PX = 1200
 DIES_MAX_AGENDA_CURTA = 8  # Només funcions d'avui, demà i la setmana en curs (màx. 8 dies vista)
@@ -57,17 +57,20 @@ FONTS_INSTITUCIONALS = [
     },
     {
         "nom": "Teatre Principal d'Inca",
-        "url_llistat": "https://teatreprincipalinca.com/",
+        "url_llistat": "https://teatreprincipalinca.com/ca/temporada/temporada-25-26/",
         "paraules_url": ["/esdeveniment/", "/espectacle/", "/obra/"],
-        "ignorar_url": ["/es/", "/temporada/", "/cicles/"],
+        "ignorar_url": ["/es/", "/cicles/"],
         "es_teatre": True,
     },
     {
         "nom": "Teatre de Manacor",
-        "url_llistat": "https://teatredemanacor.cat/",
-        "paraules_url": ["/espectacle", "/obra", "/esdeveniment", "koobin.cat/ca/"],
-        "ignorar_url": ["galetes", "paquets", "zona-personal", "abonament", "ident_unica"],
-        "dominis_extra": ["teatredemanacor.koobin.cat"],
+        "url_llistat": "https://teatredemanacor.koobin.cat/",
+        "paraules_url": ["/ca/"],
+        "ignorar_url": [
+            "galetes", "paquets", "zona-personal", "abonament",
+            "ident_unica", "avis-legal", "privacitat", "condicions"
+        ],
+        "dominis_extra": ["teatredemanacor.cat", "teatredemanacor.koobin.cat"],
         "es_teatre": True,
     },
     {
@@ -175,15 +178,30 @@ PARAULES_URL_IGNORAR = (
     "temporades-anteriors", "transparencia", "perfil-contractant", "licitac",
     "ordenanc", "reglament", "directori", "organigrama", "contacte", "mapa-web",
     "planol-", "normativa", "redirect_language", "set_language=", "?page=",
-    "events-calendar/day/", "/es/noticias", "/es/areas-municipales"
+    "events-calendar/day/", "/es/noticias", "/es/areas-municipales",
+    "paradistes", "muntar-barres", "sollicituds-per-", "sol-licituds-per-",
+    "ocupacio-via", "ocupacio-de-la-via", "autoritzacio-", "jurat-popular",
+    "locals-electorals", "eleccions-", "borsa-de-treball", "borsa-extraordinaria",
+    "deixalleria", "porta-a-porta", "aparcament"
+)
+
+PARAULES_PDF_IGNORAR = (
+    "cookies", "privacitat", "privacidad", "avis-legal", "aviso-legal",
+    "ordenanc", "reglament", "acta", "decret", "edicte", "pressupost", "contract"
 )
 
 PARAULES_IMATGE_IGNORAR = (
     "logo", "icon", "icono", "facebook", "instagram", "twitter", "youtube",
     "linkedin", "whatsapp", "pixel", "track", "spacer", "footer",
     "escudo", "escut", "marca-consell", "placeholder", "default", "avatar",
-    "spinner", "loading", "qr", "sprite"
+    "spinner", "loading", "qr", "sprite", "sense-fons"
 )
+
+FITXERS_PLACEHOLDER_MUNICIPIS = {
+    "ajarta.png", "algaida-sense-fons.png", "ariany_1.png", "banyalbufar.png",
+    "buger_1.png", "campanet.png", "ses-salines.png", "sineu.png", "valldemossa.png",
+    "selva_0.png"
+}
 
 PARAMETRES_RASTREIG = {
     "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
@@ -264,7 +282,26 @@ def _es_url_index_generic(url):
         return True
     if segments[-1] in RUTES_INDEX_GENERIQUES:
         return True
+    if len(segments) == 1 and segments[0] in ("ca", "es", "en"):
+        return True
     return False
+
+
+def _url_fora_finestra_curta(url):
+    """
+    Si l'URL conté una data explícita en format YYYYMMDD (com els enllaços de Koobin),
+    descarta directament els espectacles passats o més enllà de DIES_MAX_AGENDA_CURTA.
+    """
+    m = re.search(r"(?:^|[-_/])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[-_/]|$)", url)
+    if not m:
+        return False
+    try:
+        data_url = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date()
+        avui = datetime.now().date()
+        limit = avui + timedelta(days=DIES_MAX_AGENDA_CURTA)
+        return data_url < avui or data_url > limit
+    except ValueError:
+        return False
 
 
 def peticio_http(url, extra_headers=None, timeout=18):
@@ -272,10 +309,18 @@ def peticio_http(url, extra_headers=None, timeout=18):
     headers = dict(BROWSER_HEADERS)
     if extra_headers:
         headers.update(extra_headers)
-    try:
-        return requests.get(url_neta, headers=headers, timeout=timeout, allow_redirects=True, verify=True)
-    except requests.exceptions.SSLError:
-        return requests.get(url_neta, headers=headers, timeout=timeout, allow_redirects=True, verify=False)
+    ultim_error = None
+    for intent in range(2):
+        try:
+            try:
+                return requests.get(url_neta, headers=headers, timeout=timeout, allow_redirects=True, verify=True)
+            except requests.exceptions.SSLError:
+                return requests.get(url_neta, headers=headers, timeout=timeout, allow_redirects=True, verify=False)
+        except Exception as e:
+            ultim_error = e
+            if intent == 0:
+                time.sleep(1.5)
+    raise ultim_error
 
 
 def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=30):
@@ -398,7 +443,11 @@ def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
 def validar_imatge(dades_bytes, nom_ref=""):
     if not dades_bytes or len(dades_bytes) < 5 * 1024:
         return None
-    if any(p in (nom_ref or "").lower() for p in PARAULES_IMATGE_IGNORAR):
+    nom_low = (nom_ref or "").lower()
+    if any(p in nom_low for p in PARAULES_IMATGE_IGNORAR):
+        return None
+    nom_fitxer_base = os.path.basename(urlparse(nom_low).path)
+    if nom_fitxer_base in FITXERS_PLACEHOLDER_MUNICIPIS:
         return None
     try:
         img = Image.open(io.BytesIO(dades_bytes))
@@ -492,6 +541,8 @@ def _extreure_enllacos_de_soup(soup, url_base, dominis_permesos, filtres_ruta, u
 
         if filtres_ruta and not any(f in low for f in filtres_ruta):
             continue
+        if _url_fora_finestra_curta(href_net):
+            continue
         if href_net in urls_vistos_set or href_net in enllacos:
             continue
 
@@ -508,7 +559,8 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
 
     filtres_ruta = [p.lower() for p in font_cfg.get("paraules_url", [])]
     ignorar_extra = [p.lower() for p in font_cfg.get("ignorar_url", [])]
-    limit_links = MAX_ENLLACOS_EXPLORAR_TEATRE if font_cfg.get("es_teatre") else MAX_ENLLACOS_EXPLORAR_PER_WEB
+    es_teatre = bool(font_cfg.get("es_teatre"))
+    limit_links = MAX_ENLLACOS_EXPLORAR_TEATRE if es_teatre else MAX_ENLLACOS_EXPLORAR_PER_WEB
 
     try:
         r = peticio_http(url_base, timeout=16)
@@ -520,7 +572,13 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
             soup, url_base, dominis_permesos, filtres_ruta, urls_vistos_set, ignorar_extra
         )
 
-        if (font_cfg.get("es_municipal") or font_cfg.get("es_teatre")) and len(enllacos) < 3 and seccio_secundaria and seccio_secundaria != url_base:
+        # En teatres sempre explorem també la secció de programació; en municipis, si la portada té pocs enllaços
+        ha_de_seguir_seccio = (
+            seccio_secundaria
+            and seccio_secundaria != url_base
+            and (es_teatre or (font_cfg.get("es_municipal") and len(enllacos) < 3))
+        )
+        if ha_de_seguir_seccio:
             try:
                 r_sec = peticio_http(seccio_secundaria, timeout=15)
                 if r_sec.status_code == 200:
@@ -537,6 +595,18 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
         return font_cfg, enllacos[:limit_links], None
     except Exception as e:
         return font_cfg, [], str(e)[:60]
+
+
+def _llegir_pdf_adjunt_pagina(pdf_url, referer_url):
+    try:
+        r = peticio_http(pdf_url, extra_headers={"Referer": referer_url}, timeout=16)
+        if r.status_code == 200:
+            reader = PdfReader(io.BytesIO(r.content))
+            text = "\n".join((p.extract_text() or "") for p in reader.pages[:8]).strip()
+            return text[:8500]
+    except Exception:
+        pass
+    return ""
 
 
 def extreure_contingut_pagina(url):
@@ -571,11 +641,13 @@ def extreure_contingut_pagina(url):
             if not any(p in u_m.lower() for p in PARAULES_IMATGE_IGNORAR):
                 meta_imgs.append(u_m)
 
-    for tag in soup(["script", "style", "nav", "footer", "aside", "form", "noscript"]):
+    for tag in soup(["script", "style", "nav", "footer", "aside", "form", "noscript", "dialog"]):
         tag.decompose()
     for soroll in soup.select(
         ".navbar, .menu, .site-header, .site-footer, #footer, [class*='sidebar'], "
-        "[class*='related'], [class*='relacionad'], [class*='altres-noticies']"
+        "[class*='related'], [class*='relacionad'], [class*='altres-noticies'], "
+        "[class*='cookie'], [id*='cookie'], [class*='gdpr'], [id*='gdpr'], "
+        "[class*='legal-notice'], [class*='avis-legal'], [role='dialog']"
     ):
         soroll.decompose()
 
@@ -587,14 +659,23 @@ def extreure_contingut_pagina(url):
 
     if not contenidor:
         for sel in (
-            ".asset-full-content", "article", "main", ".node",
-            ".journal-content-article", ".entry-content", ".node__content"
+            ".asset-full-content", ".espectacle", ".ficha", ".show-detail",
+            "article", "main", ".node", ".journal-content-article",
+            ".entry-content", ".node__content"
         ):
             bloc = soup.select_one(sel)
             if bloc and len(bloc.get_text(strip=True)) > 140:
                 contenidor = bloc
                 break
     contenidor = contenidor or soup.body or soup
+
+    pdfs_adjunts = []
+    for a_tag in contenidor.find_all("a", href=True):
+        href_abs = urljoin(url, a_tag["href"].strip())
+        low_href = href_abs.lower().split("?")[0]
+        if low_href.endswith(".pdf") and not any(bad in low_href for bad in PARAULES_PDF_IGNORAR):
+            if href_abs not in pdfs_adjunts:
+                pdfs_adjunts.append(href_abs)
 
     candidates_img = []
     for zona in (contenidor, soup.body or soup):
@@ -637,7 +718,7 @@ def extreure_contingut_pagina(url):
         "Referer": url,
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     }
-    for u_img in list(dict.fromkeys(candidates_img))[:12]:
+    for u_img in list(dict.fromkeys(candidates_img))[:8]:
         try:
             ri = peticio_http(u_img, extra_headers=img_headers, timeout=14)
             if ri.status_code == 200:
@@ -655,6 +736,13 @@ def extreure_contingut_pagina(url):
 
     linies = [l.strip() for l in contenidor.get_text("\n", strip=True).splitlines() if len(l.strip()) > 2]
     cos_net = "\n".join(linies)[:8500]
+
+    if len(cos_net) < 1200 and pdfs_adjunts:
+        txt_pdf = _llegir_pdf_adjunt_pagina(pdfs_adjunts[0], url)
+        if len(txt_pdf) > 100:
+            print(f"    [PDF WEB] Programa llegit ({len(txt_pdf)} caràcters): {pdfs_adjunts[0][:70]}")
+            cos_net = f"{cos_net}\n\n--- PROGRAMA PDF ADJUNT ---\n{txt_pdf}"[:12000]
+
     if dates_meta:
         cos_net = f"DATA_METADADES_PAGINA: {' | '.join(dict.fromkeys(dates_meta))}\n{cos_net}"
     return cos_net, millor_imatge
@@ -667,13 +755,25 @@ def redactar_article_agrupat_per_web(font_cfg, items_candidats, entrades_wp):
     es_teatre = bool(font_cfg.get("es_teatre"))
 
     blocs_entrada = []
+    contents_f1 = []
     for idx, it in enumerate(items_candidats, start=1):
         blocs_entrada.append(
             f"=== ITEM {idx} ===\n"
             f"URL: {it['url']}\n"
-            f"{it['text'][:5500]}"
+            f"{it['text'][:6500]}"
         )
     material_complet = "\n\n".join(blocs_entrada)
+    contents_f1.append(material_complet)
+
+    for it in items_candidats[:3]:
+        if it.get("imatge"):
+            contents_f1.append(
+                types.Part.from_bytes(
+                    data=it["imatge"]["bytes"],
+                    mime_type=it["imatge"]["mime"],
+                )
+            )
+
     entrades_str = "\n".join(f"- {t}" for t in entrades_wp[:50])
 
     regla_finestra_teatre = (
@@ -689,23 +789,29 @@ def redactar_article_agrupat_per_web(font_cfg, items_candidats, entrades_wp):
 AVUI ÉS: **{data_avui_iso}** (finestra d'actualitat immediata: fins al **{data_limit_curt_iso}**).
 Has rebut {len(items_candidats)} elements extrets de **{font_cfg['nom']}** ({font_cfg['url_llistat']}).
 
-TASCA 1 — FILTRATGE ESTRICTE DE TEMÀTICA CULTURAL, DATES I DUPLICATS:
-Revisa cada element (`ITEM 1`, `ITEM 2`, etc.) i conserva ÚNICAMENT els que compleixin TOTES aquestes condicions:
-1. **TEMÀTICA CULTURAL:** Ha de tractar de cultura, arts escèniques, música, exposicions, literatura, cinema, patrimoni, festes populars o convocatòries culturals. Descarta tràmits administratius, obres públiques, urbanisme, plens polítics o esports.
-2. **ZERO DATES PASSADES I ZERO PROGRAMACIÓ A LLARG TERMINI:**
-   - Si és un espectacle, concert, exposició, xerrada o convocatòria amb data de celebració o termini ja finalitzat ABANS d'avui (**{data_avui_iso}**), **DESCARTA'L**.
+TASCA 1 — FILTRATGE ESTRICTE D'ACTES CULTURALS I FESTIUS, SUBSTÀNCIA INFORMATIVA I DATES:
+Revisa cada element (`ITEM 1`, `ITEM 2`, etc., i les imatges/cartells adjunts si n'hi ha) i conserva ÚNICAMENT els que compleixin TOTES aquestes condicions:
+1. **NOMÉS ACTES CULTURALS I FESTIUS OBERTS AL PÚBLIC (PROHIBIT CRIDADES A PARADISTES, MERCATS O TRÀMITS):**
+   - Ha de tractar d'**actes culturals o festius dirigits al públic**: concerts, teatre, dansa, exposicions, presentacions de llibres, cinema, conferències culturals, patrimoni, festes populars, revetles, ball de bot o fires amb programació cultural/festiva concreta.
+   - **DESCARTA ESTRICTAMENT** qualsevol crida o obertura de sol·licituds per participar com a paradista, venedor, artesà comercial, foodtruck o muntar barres en mercats, mostres o festes (per exemple: *"Obertura de sol·licituds per als paradistes"*, *"Sol·licituds per muntar barres"*, inscripcions d'estands comercials, etc.).
+   - **DESCARTA** tràmits administratius, subvencions genèriques, borses de treball, eleccions, obres públiques, urbanisme, plens polítics, esports o avisos de serveis municipals.
+2. **CONTINGUT PERIODÍSTIC REAL (PROHIBIT PUBLICAR NOTES BUIDES O GENÈRIQUES):**
+   - L'element (o el seu PDF/cartell adjunt) ha de contenir **dades concretes i verificables**: dates i hores d'actes concrets, noms d'artistes, companyies, ponents, títols d'espectacles/llibres/exposicions o espais concrets.
+   - **DESCARTA ESTRICTAMENT** qualsevol nota genèrica de 3 o 4 línies que només digui que s'ha presentat un programa sense detallar-ne els actes concrets.
+3. **ZERO DATES PASSADES I ZERO PROGRAMACIÓ A LLARG TERMINI:**
+   - Si és un espectacle, concert, exposició, xerrada o festa amb data de celebració ja finalitzada ABANS d'avui (**{data_avui_iso}**), **DESCARTA'L**.
    {regla_finestra_teatre}
    - Si és una exposició permanent o antiga iniciada fa mesos/anys sense cap acte nou recent, **DESCARTA'L**.
-   - Si és una notícia institucional sense agenda futura però publicada fa més de 5 dies respecte d'avui (**{data_avui_iso}**), **DESCARTA'L** (és arxiu antic).
-3. **VINCLE AMB MALLORCA:** Ha de tenir lloc a Mallorca o comptar amb artistes/institucions de Mallorca.
-4. **NO DUPLICAT:** No pot tractar d'un fet o programa que ja consti en aquest llistat recent d'UEP! Mallorca:
+   - Si és una notícia sense agenda futura però publicada fa més de 5 dies respecte d'avui (**{data_avui_iso}**), **DESCARTA'L** (és arxiu antic).
+4. **VINCLE AMB MALLORCA:** Ha de tenir lloc a Mallorca o comptar amb artistes/institucions de Mallorca.
+5. **NO DUPLICAT:** No pot tractar d'un fet o programa que ja consti en aquest llistat recent d'UEP! Mallorca:
 {entrades_str}
 
 TASCA 2 — TITULAR PERIODÍSTIC, CATEGORIA, ETIQUETES I METADADES SEO:
 - Si **cap element** passa el filtre, retorna `"publicar": false` i `"items_valids": []`.
-- Si passa **1 sol element**, prepara metadades per a una notícia individual.
-- Si passen **2 o més elements**, prepara metadades per a **UN ÚNIC ARTICLE AGRUPAT** que reuneixi les propostes vigents de **{font_cfg['nom']}** dins d'aquesta setmana.
-- **`"titol"`**: Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal amb noms o dades concretes, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense clickbait.
+- Si passa **1 sol element**, prepara metadades per a una notícia individual amb fets concrets.
+- Si passen **2 o més elements**, prepara metadades per a **UN ÚNIC ARTICLE AGRUPAT** que reuneixi les propostes culturals i festives vigents de **{font_cfg['nom']}** dins d'aquesta setmana.
+- **`"titol"`**: Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait.
 - **`"categoria_slug"`**: Tria OBLIGATÒRIAMENT un sol slug d'aquesta llista exacta: `"musica"`, `"teatre"`, `"exposicions"`, `"literatura"`, `"cinema"`, `"cultura"`.
 - **`"etiquetes"`**: Genera OBLIGATÒRIAMENT entre 4 i 6 etiquetes rellevants en català (incloent sempre el municipi/teatre, `"Mallorca"` i els temes o protagonistes principals).
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
@@ -729,7 +835,7 @@ Retorna EXCLUSIVAMENT JSON vàlid:
 """
     resp1, _ = generar_amb_fallback(
         MODELS_CLASSIFICACIO,
-        [material_complet],
+        contents_f1,
         types.GenerateContentConfig(
             system_instruction=prompt_f1,
             temperature=0.15,
@@ -743,20 +849,32 @@ Retorna EXCLUSIVAMENT JSON vàlid:
         if isinstance(i, int) and 1 <= i <= len(items_candidats)
     ]
     if not meta.get("publicar") or not indices_valids:
-        print(f"  -> Cap novetat dins el termini curt a {font_cfg['nom']} ({meta.get('motiu_descart', 'Sense funcions aquesta setmana')})")
+        print(f"  -> Cap acte cultural/festiu vigent a {font_cfg['nom']} ({meta.get('motiu_descart', 'Sense actes culturals dins el termini')})")
         return None, None
 
     items_filtrats = [items_candidats[i - 1] for i in dict.fromkeys(indices_valids)]
-    print(f"  -> Elements culturals vigents de {font_cfg['nom']}: {len(items_filtrats)}")
+    print(f"  -> Actes culturals/festius vigents de {font_cfg['nom']}: {len(items_filtrats)}")
 
     blocs_filtrats = []
+    contents_f2 = []
     for idx, it in enumerate(items_filtrats, start=1):
         blocs_filtrats.append(
             f"=== NOVETAT {idx} ===\n"
             f"ENLLAÇ DIRECTE: {it['url']}\n"
-            f"{it['text'][:6500]}"
+            f"{it['text'][:7500]}"
         )
     material_redaccio = "\n\n".join(blocs_filtrats)
+    contents_f2.append(material_redaccio)
+
+    for it in items_filtrats[:2]:
+        if it.get("imatge"):
+            contents_f2.append(
+                types.Part.from_bytes(
+                    data=it["imatge"]["bytes"],
+                    mime_type=it["imatge"]["mime"],
+                )
+            )
+
     titol_ref = meta.get("titol", "")
     frase_clau = meta.get("frase_clau", "")
 
@@ -768,18 +886,19 @@ Retorna EXCLUSIVAMENT JSON vàlid:
 
     if len(items_filtrats) == 1:
         instruccio_format = f"""
-Redacta una **notícia periodística individual** en català a partir EXCLUSIVAMENT d'aquesta novetat de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avis_dates_teatre}
-- **Piràmide invertida i 5W:** El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què. Si l'acte se celebra fora de Mallorca, destaca des del primer paràgraf els artistes, creadors o institucions de Mallorca que hi participen o l'impulsen.
-- **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4).
-- **Enllaç oficial sense farciment:** Integra un sol enllaç HTML net (`<a href="{items_filtrats[0]['url']}" target="_blank" rel="noopener noreferrer">nom de l'entitat o recurs</a>`) ancorat sobre una paraula o nom real dins d'una frase informativa (per exemple: *«segons ha detallat l'<a href="...">Ajuntament de Manacor</a>»*). No creïs mai un paràgraf de tancament només per dir que la informació és al web.
+Redacta una **notícia periodística individual** en català a partir EXCLUSIVAMENT de les dades reals d'aquest acte cultural o festiu de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avis_dates_teatre}
+- **Piràmide invertida i 5W:** El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què amb noms, dates i llocs concrets.
+- **Subtítols (`<h2>`):** Utilitza 1 o 2 subtítols `<h2>` descriptius **NOMÉS si hi ha prou volum de dades concretes** (més de 250 paraules amb diversos blocs temàtics). Si la notícia és curta i directa (1 o 2 paràgrafs), **NO posis cap subtítol `<h2>`** per evitar partir un text breu o inventar epígrafs buits.
+- **Llistes d'actes:** Si hi ha diverses cites o activitats concretes del programa dins la setmana, detalla-les amb una llista clara `<ul><li><strong>Dia i hora:</strong> acte i lloc...</li></ul>`.
+- **Enllaç oficial sense farciment:** Integra un sol enllaç HTML net (`<a href="{items_filtrats[0]['url']}" target="_blank" rel="noopener noreferrer">nom de l'entitat o recurs</a>`) ancorat sobre una paraula o nom real dins d'una frase informativa. No creïs mai un paràgraf de tancament només per dir que la informació és al web.
 - **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
-  * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
-  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, un concert puntual, una sola funció teatral o una única presentació de llibre), ni tampoc si és una novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació dins dels paràgrafs.
+  * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** que no s'hagin llistat ja al cos.
+  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari**, ni tampoc si és una novetat editorial o notícia sense agenda.
 """
     else:
         instruccio_format = f"""
-Redacta **UN ÚNIC ARTICLE PERIODÍSTIC AGRUPAT** en català que reuneixi les **{len(items_filtrats)} propostes culturals immediates** de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avis_dates_teatre}
-- **Primer paràgraf (lead):** Resumeix de manera directa i clara el conjunt d'anuncis o propostes culturals d'aquesta setmana a **{font_cfg['nom']}** responent les 5W principals.
+Redacta **UN ÚNIC ARTICLE PERIODÍSTIC AGRUPAT** en català que reuneixi les **{len(items_filtrats)} propostes culturals i festives immediates** de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avis_dates_teatre}
+- **Primer paràgraf (lead):** Resumeix de manera directa i clara el conjunt d'actes culturals o festius d'aquesta setmana a **{font_cfg['nom']}** responent les 5W principals.
 - **Cos de l'article:** Dedica un bloc amb subtítol `<h2>...</h2>` a **cadascuna de les {len(items_filtrats)} propostes** (NO utilitzis H3 ni H4), explicant tots els detalls rellevants (protagonistes, dies, espais, horaris, contingut) sense inventar res.
 - **Enllaços directes sense farciment:** Dins de cada bloc `<h2>`, ancora l'enllaç HTML net (`<a href="URL_DE_LA_NOVETAT" target="_blank" rel="noopener noreferrer">nom de l'obra o acte</a>`) sobre una paraula real de la narració, evitant frases formulàries de tancament.
 - No afegeixis un bloc final redundant de `<h2>Dades pràctiques</h2>`, ja que les dades de cada proposta van dins del seu propi apartat `<h2>`.
@@ -793,12 +912,12 @@ Redacta la notícia en català a partir del material proporcionat, aprofitant ca
 
 REGLES ESTRICTES D'EXACTITUD, ESTIL I ANTI-FARCIMENT (IDÈNTIQUES AL LECTOR DE CORREUS):
 - **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original.
-- **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article.
+- **PROHIBIT INFLAR O REPETIR IDEES:** Si el text font té poques dades concretes, redacta una notícia breu i directa d'1 o 2 paràgrafs. NO allarguis mai l'article repetint la mateixa idea amb altres paraules ni afegint frases buides com "combina iniciatives de diferents àmbits", "per facilitar la participació veïnal", "pensades per a totes les edats" ni tòpics institucionals.
 - **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
 - **PROHIBIT CITAR METADADES INTERNES:** No esmentis MAI `DATA_METADADES_PAGINA`, noms de responsables de premsa ni referències a tràmits administratius electrònics.
 - **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
-- **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
-- **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
+- **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los (i l'article salat dels topònims mallorquins: *sa Pobla*, *es Mercadal*, etc.). Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
+- **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf (i una segona vegada només si encaixa sense forçar la frase ni repetir topònims).
 - **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals de Mallorca i dates rellevants).
 - **HTML net:** Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (`<p>`, `<h2>`, `<strong>`, `<ul>`, `<li>`, `<a>`), sense ```html, sense titular H1 inicial, sense `<hr>` i sense imatges ni peus de foto inserits.
 
@@ -806,7 +925,7 @@ Titular periodístic de referència: "{titol_ref}"
 """
     resp2, _ = generar_amb_fallback(
         MODELS_REDACCIO,
-        [material_redaccio],
+        contents_f2,
         types.GenerateContentConfig(system_instruction=prompt_f2, temperature=0.25)
     )
     meta["contingut_html"] = normalitzar_toponim_palma((resp2.text or "").strip())
@@ -1001,7 +1120,7 @@ def executar_vigilancia():
     print(f"Explorant en paral·lel {len(totes_fonts)} fonts (CAIB, institucions, teatres i 52 ajuntaments de Mallorca)...")
 
     fonts_amb_novetats = []
-    with ThreadPoolExecutor(max_workers=8) as executor:
+    with ThreadPoolExecutor(max_workers=5) as executor:
         futurs = {executor.submit(descobrir_enllacos_nous, f, set_vistos): f for f in totes_fonts}
         for futur in as_completed(futurs):
             font_cfg, noves_urls, error = futur.result()
