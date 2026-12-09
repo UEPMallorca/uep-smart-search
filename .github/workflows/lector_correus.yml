@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: uep-repo-sync
+  cancel-in-progress: false
+
 jobs:
   llegir-correus:
     runs-on: ubuntu-latest
@@ -39,4 +43,5 @@ jobs:
           git config user.email "hola@uepmallorca.app"
           git add correus_processats.json
           git commit -m "Actualitzar registre correus processats" || exit 0
-          git push
+          git pull --rebase origin main
+          git push origin main
