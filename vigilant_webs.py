@@ -22,12 +22,10 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 ESTAT_PUBLICACIO = "publish"  # Canvia a "draft" si prefereixes revisar-les abans de publicar
 FITXER_REGISTRE_URLS = "urls_vigilades.json"
 MAX_ENLLACOS_EXPLORAR_PER_WEB = 8
-MAX_ENLLACOS_EXPLORAR_TEATRE = 15
+MAX_ENLLACOS_EXPLORAR_TEATRE = 12
 MAX_WEBS_PUBLICAR_PER_TANDA = 10
 MAX_MIDA_IMATGE_PX = 1200
 DIES_MAX_AGENDA_CURTA = 8  # Només funcions d'avui, demà i la setmana en curs (màx. 8 dies vista)
-
-DIRECTORI_AJUNTAMENTS_CAIB = "https://www.caib.es/sites/cedomu/ca/ajuntaments_de_mallorca-25567/"
 
 # Institucions autonòmiques, insulars i teatres
 FONTS_INSTITUCIONALS = [
@@ -44,21 +42,22 @@ FONTS_INSTITUCIONALS = [
     {
         "nom": "Teatre Principal de Palma",
         "url_llistat": "https://www.teatreprincipal.com/ca/",
-        "paraules_url": ["/espectacle", "/obra", "/programaci"],
-        "ignorar_url": ["/es/", "/en/"],
+        "paraules_url": ["/espectacles/", "/obra/"],
+        "ignorar_url": ["/es/", "/en/", "/calendari", "/en-gira", "/guies-de-programaci"],
         "es_teatre": True,
     },
     {
         "nom": "Teatre Principal d'Inca",
         "url_llistat": "https://teatreprincipalinca.com/",
-        "paraules_url": ["/espectacle", "/obra", "/esdeveniment", "/cicle", "/temporada"],
-        "ignorar_url": ["/es/"],
+        "paraules_url": ["/esdeveniment/", "/espectacle/", "/obra/"],
+        "ignorar_url": ["/es/", "/temporada/", "/cicles/"],
         "es_teatre": True,
     },
     {
         "nom": "Teatre de Manacor",
         "url_llistat": "https://teatredemanacor.cat/",
-        "paraules_url": ["/programacio", "/espectacle", "/obra", "/esdeveniment", "koobin.cat"],
+        "paraules_url": ["/espectacle", "/obra", "/esdeveniment", "koobin.cat/ca/"],
+        "ignorar_url": ["galetes", "paquets", "zona-personal", "abonament", "ident_unica"],
         "dominis_extra": ["teatredemanacor.koobin.cat"],
         "es_teatre": True,
     },
@@ -79,31 +78,31 @@ MUNICIPIS_MALLORCA = [
     ("Ajuntament d'Alaró", "https://ajalaro.net/ca"),
     ("Ajuntament d'Alcúdia", "https://www.alcudia.net/"),
     ("Ajuntament d'Algaida", "https://ajalgaida.net/ca"),
-    ("Ajuntament d'Andratx", "https://andratx.es/ca"),
+    ("Ajuntament d'Andratx", "https://www.andratx.net/ca"),
     ("Ajuntament d'Ariany", "https://ajariany.net/ca"),
     ("Ajuntament d'Artà", "https://www.arta.cat/"),
     ("Ajuntament de Banyalbufar", "https://ajbanyalbufar.net/ca"),
-    ("Ajuntament de Binissalem", "https://ajbinissalem.net/ca"),
+    ("Ajuntament de Binissalem", "https://www.ajbinissalem.net/"),
     ("Ajuntament de Búger", "https://ajbuger.net/ca"),
     ("Ajuntament de Bunyola", "https://ajbunyola.net/ca"),
     ("Ajuntament de Calvià", "https://www.calvia.com/"),
     ("Ajuntament de Campanet", "https://ajcampanet.net/ca"),
     ("Ajuntament de Campos", "https://ajcampos.net/ca"),
-    ("Ajuntament de Capdepera", "https://ajcapdepera.net/ca"),
+    ("Ajuntament de Capdepera", "https://www.ajcapdepera.net/ca"),
     ("Ajuntament de Consell", "https://ajconsell.net/ca"),
-    ("Ajuntament de Costitx", "https://ajcostitx.net/ca"),
-    ("Ajuntament de Deià", "https://ajdeia.net/ca"),
+    ("Ajuntament de Costitx", "https://www.ajcostitx.net/ca"),
+    ("Ajuntament de Deià", "https://www.ajdeia.net/ca"),
     ("Ajuntament d'Escorca", "https://ajescorca.net/ca"),
     ("Ajuntament d'Esporles", "https://ajesporles.net/ca"),
-    ("Ajuntament d'Estellencs", "https://ajestellencs.net/ca"),
-    ("Ajuntament de Felanitx", "https://felanitx.org/ca"),
-    ("Ajuntament de Fornalutx", "https://ajfornalutx.net/ca"),
+    ("Ajuntament d'Estellencs", "https://www.ajestellencs.net/ca"),
+    ("Ajuntament de Felanitx", "https://www.felanitx.org/"),
+    ("Ajuntament de Fornalutx", "https://www.ajfornalutx.net/ca"),
     ("Ajuntament d'Inca", "https://incaciutat.com/"),
-    ("Ajuntament de Lloret de Vistalegre", "https://ajlloretdevistalegre.net/ca"),
-    ("Ajuntament de Lloseta", "https://ajlloseta.net/ca"),
-    ("Ajuntament de Llubí", "https://ajllubi.net/ca"),
-    ("Ajuntament de Llucmajor", "https://llucmajor.org/ca"),
-    ("Ajuntament de Manacor", "https://www.manacor.org/"),
+    ("Ajuntament de Lloret de Vistalegre", "https://www.ajlloretdevistalegre.net/ca"),
+    ("Ajuntament de Lloseta", "https://www.ajlloseta.net/ca"),
+    ("Ajuntament de Llubí", "https://www.ajllubi.net/ca"),
+    ("Ajuntament de Llucmajor", "https://www.llucmajor.org/ca"),
+    ("Ajuntament de Manacor", "https://www.manacor.org/ca"),
     ("Ajuntament de Mancor de la Vall", "https://ajmancordelavall.net/ca"),
     ("Ajuntament de Maria de la Salut", "https://ajmariadelasalut.net/ca"),
     ("Ajuntament de Marratxí", "https://www.marratxi.es/"),
@@ -148,19 +147,26 @@ BROWSER_HEADERS = {
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 PARAULES_URL_NOTICIA_MUNICIPAL = (
-    "/notic", "/actualitat", "/actualidad", "/agenda", "/esdeveniment",
-    "/event", "/cultura", "/content/", "assetentryid", "/node/", "/premsa", "/nota"
+    "/notic", "/actualitat", "/actualidad", "/agenda/", "/esdeveniment",
+    "/event/", "/cultura/", "/content/", "assetentryid", "/node/", "/premsa/", "/nota/"
 )
+
+RUTES_INDEX_GENERIQUES = {
+    "noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura",
+    "espectacles", "programacio", "programacion", "calendari", "calendario",
+    "esdeveniments", "eventos", "nota-legal", "aviso-legal", "avis-legal"
+}
 
 PARAULES_URL_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
     "linkedin.com", "whatsapp.com", "mailto:", "tel:", "javascript:",
-    "cookies", "privacitat", "privacidad", "avis-legal", "aviso-legal",
-    "seu-electronica", "sede-electronica", "eadministracio.cat", "login",
+    "cookies", "galetes", "privacitat", "privacidad", "avis-legal", "aviso-legal",
+    "nota-legal", "seu-electronica", "sede-electronica", "eadministracio.cat", "login",
     "cercador", "buscar", "arxiu", "archivo", "historic", "historico",
     "temporades-anteriors", "transparencia", "perfil-contractant", "licitac",
     "ordenanc", "reglament", "directori", "organigrama", "contacte", "mapa-web",
-    "planol-", "normativa"
+    "planol-", "normativa", "redirect_language", "set_language=", "?page=",
+    "events-calendar/day/", "/es/noticias", "/es/areas-municipales"
 )
 
 PARAULES_IMATGE_IGNORAR = (
@@ -208,6 +214,18 @@ def netejar_url(url):
         ))
     except Exception:
         return url.strip()
+
+
+def _es_url_index_generic(url):
+    parsed = urlparse(url)
+    if parsed.query:
+        return False
+    segments = [s.lower() for s in parsed.path.split("/") if s]
+    if not segments:
+        return True
+    if segments[-1] in RUTES_INDEX_GENERIQUES:
+        return True
+    return False
 
 
 def peticio_http(url, extra_headers=None, timeout=18):
@@ -304,31 +322,9 @@ def obtenir_entrades_recents_wp():
     return entrades
 
 
-def construir_llista_fonts_actualitzada():
-    mapa_municipis = {_norm_ascii(nom): (nom, url) for nom, url in MUNICIPIS_MALLORCA}
-
-    try:
-        r = peticio_http(DIRECTORI_AJUNTAMENTS_CAIB, timeout=16)
-        if r.status_code == 200:
-            soup = BeautifulSoup(r.text, "html.parser")
-            for a in soup.find_all("a", href=True):
-                txt = a.get_text(" ", strip=True)
-                href = a["href"].strip()
-                if not href.startswith(("http://", "https://")) or "caib.es" in href.lower():
-                    continue
-                txt_norm = _norm_ascii(txt)
-                if "palma" in txt_norm:
-                    continue
-                if "ajuntament" in txt_norm:
-                    for clau_m, (nom_orig, _) in mapa_municipis.items():
-                        if clau_m in txt_norm or txt_norm in clau_m:
-                            mapa_municipis[clau_m] = (nom_orig, href)
-                            break
-    except Exception as e:
-        print(f"Avís consultant directori CEDOMU CAIB: {e}")
-
+def construir_llista_fonts():
     totes_fonts = list(FONTS_INSTITUCIONALS)
-    for nom_aj, url_aj in mapa_municipis.values():
+    for nom_aj, url_aj in MUNICIPIS_MALLORCA:
         totes_fonts.append({
             "nom": nom_aj,
             "url_llistat": url_aj,
@@ -441,21 +437,17 @@ def _extreure_enllacos_de_soup(soup, url_base, dominis_permesos, filtres_ruta, u
         if any(bad in low for bad in ignorar_extra):
             continue
 
-        if not seccio_secundaria and anchor_norm in (
-            "noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura",
-            "programacio", "cartellera", "espectacles"
-        ):
-            seccio_secundaria = href_net
+        if _es_url_index_generic(href_net):
+            if not seccio_secundaria and (
+                anchor_norm in ("noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura", "programacio", "espectacles")
+                or any(low.endswith(s) for s in ("/noticies", "/agenda", "/actualitat", "/espectacles"))
+            ):
+                seccio_secundaria = href_net
+            continue
 
         if filtres_ruta and not any(f in low for f in filtres_ruta):
             continue
         if href_net in urls_vistos_set or href_net in enllacos:
-            continue
-
-        path_parts = [p for p in urlparse(href_net).path.split("/") if p]
-        if len(path_parts) <= 1 and any(low.endswith(s) for s in ("/noticies", "/noticias", "/agenda", "/actualitat", "/cultura")):
-            if not seccio_secundaria:
-                seccio_secundaria = href_net
             continue
 
         enllacos.append(href_net)
@@ -494,8 +486,6 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
                     for u in mes_enllacos:
                         if u not in enllacos:
                             enllacos.append(u)
-                    if not enllacos and seccio_secundaria not in urls_vistos_set:
-                        enllacos.append(seccio_secundaria)
             except Exception:
                 pass
 
@@ -601,7 +591,7 @@ def extreure_contingut_pagina(url):
         "Referer": url,
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     }
-    for u_img in dict.fromkeys(candidates_img)[:12]:
+    for u_img in list(dict.fromkeys(candidates_img))[:12]:
         try:
             ri = peticio_http(u_img, extra_headers=img_headers, timeout=14)
             if ri.status_code == 200:
@@ -724,7 +714,7 @@ Retorna EXCLUSIVAMENT JSON vàlid:
     titol_ref = meta.get("titol", "")
     frase_clau = meta.get("frase_clau", "")
 
-    avís_dates_teatre = (
+    avis_dates_teatre = (
         f"\n- **RESTRICCIÓ DE DATES:** Si la pàgina esmenta funcions d'altres mesos o de fora del període **{data_avui_iso} a {data_limit_curt_iso}**, "
         f"ignora-les completament i redacta EXCLUSIVAMENT sobre les funcions programades aquesta setmana (fins al {data_limit_curt_iso})."
         if es_teatre else ""
@@ -732,7 +722,7 @@ Retorna EXCLUSIVAMENT JSON vàlid:
 
     if len(items_filtrats) == 1:
         instruccio_format = f"""
-Redacta una **notícia periodística individual** en català a partir EXCLUSIVAMENT d'aquesta novetat de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avís_dates_teatre}
+Redacta una **notícia periodística individual** en català a partir EXCLUSIVAMENT d'aquesta novetat de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avis_dates_teatre}
 - **Piràmide invertida i 5W:** El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què. Si l'acte se celebra fora de Mallorca, destaca des del primer paràgraf els artistes, creadors o institucions de Mallorca que hi participen o l'impulsen.
 - **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4).
 - **Enllaç oficial:** Integra de manera natural un sol enllaç HTML net cap a la font (<a href="{items_filtrats[0]['url']}" target="_blank" rel="noopener noreferrer">Més informació a {font_cfg['nom']}</a>).
@@ -742,7 +732,7 @@ Redacta una **notícia periodística individual** en català a partir EXCLUSIVAM
 """
     else:
         instruccio_format = f"""
-Redacta **UN ÚNIC ARTICLE PERIODÍSTIC AGRUPAT** en català que reuneixi les **{len(items_filtrats)} propostes culturals immediates** de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avís_dates_teatre}
+Redacta **UN ÚNIC ARTICLE PERIODÍSTIC AGRUPAT** en català que reuneixi les **{len(items_filtrats)} propostes culturals immediates** de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avis_dates_teatre}
 - **Primer paràgraf (lead):** Resumeix de manera directa i clara el conjunt d'anuncis o propostes culturals d'aquesta setmana a **{font_cfg['nom']}** responent les 5W principals.
 - **Cos de l'article:** Dedica un bloc amb subtítol `<h2>...</h2>` a **cadascuna de les {len(items_filtrats)} propostes** (NO utilitzis H3 ni H4), explicant tots els detalls rellevants (protagonistes, dies, espais, horaris, contingut) sense inventar res.
 - **Enllaços directes:** Al final de cada bloc `<h2>`, integra un enllaç HTML net cap a la seva fitxa oficial (`<a href="URL_DE_LA_NOVETAT" target="_blank" rel="noopener noreferrer">Fitxa i entrades a {font_cfg['nom']}</a>`).
@@ -958,7 +948,7 @@ def executar_vigilancia():
     urls_vistos = carregar_registre_urls()
     set_vistos = set(urls_vistos)
     entrades_wp = obtenir_entrades_recents_wp()
-    totes_fonts = construir_llista_fonts_actualitzada()
+    totes_fonts = construir_llista_fonts()
 
     print(f"Explorant en paral·lel {len(totes_fonts)} fonts (CAIB, institucions, teatres i 52 ajuntaments de Mallorca)...")
 
@@ -992,12 +982,11 @@ def executar_vigilancia():
                         "text": text_pag,
                         "imatge": imatge,
                     })
+                urls_vistos.append(url)
+                set_vistos.add(url)
             except Exception as e:
                 print(f"  Avís llegint {url}: {e}")
-
-            urls_vistos.append(url)
-            set_vistos.add(url)
-            time.sleep(0.8)
+            time.sleep(0.5)
 
         if not items_candidats:
             continue
