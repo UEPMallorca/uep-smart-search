@@ -133,6 +133,26 @@ PARAMETRES_RASTREIG = {
     "mc_cid", "mc_eid", "fbclid", "gclid", "_hsenc", "_hsmi"
 }
 
+PATRONS_FARCIMENT_INSTITUCIONAL = (
+    re.compile(
+        r"^(?:tota\s+la\s+informaci[oó]|tots\s+els\s+detalls|el\s+programa\s+complet)\s+"
+        r"(?:institucional|completa|detallada|addicional|del\s+cicle|de\s+l'esdeveniment)?\s*"
+        r"(?:es\s+troba|est[aà]|es\s+pot|es\s+poden)\s+"
+        r"(?:accessible|disponible|consultar|trobar)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:per\s+a\s+m[eé]s\s+informaci[oó]|m[eé]s\s+informaci[oó])\s*"
+        r"(?:,?\s*(?:podeu|es\s+pot)\s+(?:consultar|visitar|accedir)|a\s+(?:la\s+p[aà]gina|el\s+web|el\s+portal)|al\s+web)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:la\s+informaci[oó]\s+institucional|la\s+nota\s+completa)\s+"
+        r"(?:es\s+troba|est[aà])\s+(?:accessible|disponible)\b",
+        re.IGNORECASE,
+    ),
+)
+
 
 def _normalitzar_sense_accents(text):
     if not text:
@@ -145,6 +165,15 @@ def normalitzar_toponim_palma(text):
     if not text:
         return text
     return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
+
+
+def _eliminar_paragrafs_farciment_institucional(soup):
+    for p in list(soup.find_all("p")):
+        text_p = p.get_text(" ", strip=True)
+        if not text_p or len(text_p) > 220:
+            continue
+        if any(patro.search(text_p) for patro in PATRONS_FARCIMENT_INSTITUCIONAL):
+            p.decompose()
 
 
 def comptar_paraules_html(html):
@@ -1140,6 +1169,7 @@ Redacta una notícia periodística en català a partir del text, adjunt o enlla�
 REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
 - **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original.
 - **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article. La llargada de la notícia ha de correspondre únicament a la quantitat de dades reals disponibles al text font (normalment entre 200 i 550 paraules).
+- **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
 - **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
 - **Fidelitat absoluta als detalls:** Si el text esmenta establiments concrets, carrers, repartiment d'actors o altres dates d'un cicle, han d'aparèixer TOTS amb exactitud.
 
@@ -1159,7 +1189,7 @@ ESTRUCTURA HTML NETA:
 - **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
   * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
   * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, una gala de premis puntual, un concert únic, una sola funció teatral o una única presentació de llibre), ni tampoc si és una novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació de manera natural dins dels paràgrafs de la notícia.
-- **Enllaç al web del remitent / entitat:** Revisa `ENLLAÇOS I WEB DEL REMITENT`. Si hi consta un enllaç explícit del correu o un domini web corporatiu del remitent, integra **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">text descriptiu en català</a>`) de manera natural dins d'un paràgraf del cos (o dins de `<h2>Dades pràctiques</h2>` només si l'article porta aquest bloc). Si s'indica "Cap enllaç extern detectat.", no posis cap enllaç.
+- **Enllaç al web del remitent / entitat:** Revisa `ENLLAÇOS I WEB DEL REMITENT`. Si hi consta un enllaç explícit del correu o un domini web corporatiu del remitent, integra **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">nom de l'entitat o recurs</a>`) ancorat sobre una paraula o nom real dins d'una frase informativa (per exemple: *«segons ha detallat l'<a href="...">Acadèmia de Cinema</a>»* o *«les inscripcions s'han obert al <a href="...">portal de l'Ajuntament d'Inca</a>»*). No creïs mai un paràgraf de tancament només per dir que la informació és al web. Si s'indica "Cap enllaç extern detectat.", no posis cap enllaç.
 
 Titular periodístic de referència: "{titol_ref}"
 """
@@ -1286,6 +1316,7 @@ def netejar_html(html):
         h_sub.name = "h2"
     for img_extra in soup.find_all(["img", "figure"]):
         img_extra.decompose()
+    _eliminar_paragrafs_farciment_institucional(soup)
     for a in soup.find_all("a", href=True):
         href_net = netejar_url_tracking(a["href"])
         if href_net.startswith(("http://", "https://")):
