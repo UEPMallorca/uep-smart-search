@@ -31,31 +31,31 @@ DIES_MAX_AGENDA_CURTA = 8  # Només funcions d'avui, demà i la setmana en curs 
 FONTS_INSTITUCIONALS = [
     {
         "nom": "CAIB - Govern de les Illes Balears",
-        "url_llistat": "https://www.caib.es/webgoib",
+        "url_llistat": "[https://www.caib.es/webgoib](https://www.caib.es/webgoib)",
         "paraules_url": ["/webgoib/w/", "/webgoib/ca/w/", "/webgoib/es/w/", "/sites/"],
     },
     {
         "nom": "Consell de Mallorca",
-        "url_llistat": "https://www.conselldemallorca.es/noticies",
+        "url_llistat": "[https://www.conselldemallorca.es/noticies](https://www.conselldemallorca.es/noticies)",
         "paraules_url": ["/content/", "assetentryid", "/noticia", "/actualitat"],
     },
     {
         "nom": "Teatre Principal de Palma",
-        "url_llistat": "https://www.teatreprincipal.com/ca/",
+        "url_llistat": "[https://www.teatreprincipal.com/ca/](https://www.teatreprincipal.com/ca/)",
         "paraules_url": ["/espectacles/", "/obra/"],
         "ignorar_url": ["/es/", "/en/", "/calendari", "/en-gira", "/guies-de-programaci"],
         "es_teatre": True,
     },
     {
         "nom": "Teatre Principal d'Inca",
-        "url_llistat": "https://teatreprincipalinca.com/",
+        "url_llistat": "[https://teatreprincipalinca.com/](https://teatreprincipalinca.com/)",
         "paraules_url": ["/esdeveniment/", "/espectacle/", "/obra/"],
         "ignorar_url": ["/es/", "/temporada/", "/cicles/"],
         "es_teatre": True,
     },
     {
         "nom": "Teatre de Manacor",
-        "url_llistat": "https://teatredemanacor.cat/",
+        "url_llistat": "[https://teatredemanacor.cat/](https://teatredemanacor.cat/)",
         "paraules_url": ["/espectacle", "/obra", "/esdeveniment", "koobin.cat/ca/"],
         "ignorar_url": ["galetes", "paquets", "zona-personal", "abonament", "ident_unica"],
         "dominis_extra": ["teatredemanacor.koobin.cat"],
@@ -63,79 +63,79 @@ FONTS_INSTITUCIONALS = [
     },
     {
         "nom": "Es Baluard Museu",
-        "url_llistat": "https://www.esbaluard.org/exposicions/",
+        "url_llistat": "[https://www.esbaluard.org/exposicions/](https://www.esbaluard.org/exposicions/)",
         "paraules_url": ["/exposicions/", "/activitats/"],
     },
     {
         "nom": "Institut d'Estudis Baleàrics (IEB)",
-        "url_llistat": "https://www.iebalearics.org/ca/noticies/",
+        "url_llistat": "[https://www.iebalearics.org/ca/noticies/](https://www.iebalearics.org/ca/noticies/)",
         "paraules_url": ["/noticies/", "/noticia/"],
     },
 ]
 
 # Ajuntaments de Mallorca (sense Ajuntament de Palma)
 MUNICIPIS_MALLORCA = [
-    ("Ajuntament d'Alaró", "https://ajalaro.net/ca"),
-    ("Ajuntament d'Alcúdia", "https://www.alcudia.net/"),
-    ("Ajuntament d'Algaida", "https://ajalgaida.net/ca"),
-    ("Ajuntament d'Andratx", "https://www.andratx.net/ca"),
-    ("Ajuntament d'Ariany", "https://ajariany.net/ca"),
-    ("Ajuntament d'Artà", "https://www.arta.cat/"),
-    ("Ajuntament de Banyalbufar", "https://ajbanyalbufar.net/ca"),
-    ("Ajuntament de Binissalem", "https://www.ajbinissalem.net/"),
-    ("Ajuntament de Búger", "https://ajbuger.net/ca"),
-    ("Ajuntament de Bunyola", "https://ajbunyola.net/ca"),
-    ("Ajuntament de Calvià", "https://www.calvia.com/"),
-    ("Ajuntament de Campanet", "https://ajcampanet.net/ca"),
-    ("Ajuntament de Campos", "https://ajcampos.net/ca"),
-    ("Ajuntament de Capdepera", "https://www.ajcapdepera.net/ca"),
-    ("Ajuntament de Consell", "https://ajconsell.net/ca"),
-    ("Ajuntament de Costitx", "https://www.ajcostitx.net/ca"),
-    ("Ajuntament de Deià", "https://www.ajdeia.net/ca"),
-    ("Ajuntament d'Escorca", "https://ajescorca.net/ca"),
-    ("Ajuntament d'Esporles", "https://ajesporles.net/ca"),
-    ("Ajuntament d'Estellencs", "https://www.ajestellencs.net/ca"),
-    ("Ajuntament de Felanitx", "https://www.felanitx.org/"),
-    ("Ajuntament de Fornalutx", "https://www.ajfornalutx.net/ca"),
-    ("Ajuntament d'Inca", "https://incaciutat.com/"),
-    ("Ajuntament de Lloret de Vistalegre", "https://www.ajlloretdevistalegre.net/ca"),
-    ("Ajuntament de Lloseta", "https://www.ajlloseta.net/ca"),
-    ("Ajuntament de Llubí", "https://www.ajllubi.net/ca"),
-    ("Ajuntament de Llucmajor", "https://www.llucmajor.org/ca"),
-    ("Ajuntament de Manacor", "https://www.manacor.org/ca"),
-    ("Ajuntament de Mancor de la Vall", "https://ajmancordelavall.net/ca"),
-    ("Ajuntament de Maria de la Salut", "https://ajmariadelasalut.net/ca"),
-    ("Ajuntament de Marratxí", "https://www.marratxi.es/"),
-    ("Ajuntament de Montuïri", "https://ajmontuiri.net/ca"),
-    ("Ajuntament de Muro", "https://ajmuro.net/ca"),
-    ("Ajuntament de Petra", "https://ajpetra.net/ca"),
-    ("Ajuntament de Pollença", "https://ajpollenca.net/ca"),
-    ("Ajuntament de Porreres", "https://ajporreres.net/ca"),
-    ("Ajuntament de Puigpunyent", "https://ajpuigpunyent.net/ca"),
-    ("Ajuntament de Sa Pobla", "https://sapobla.cat/ca"),
-    ("Ajuntament de Sant Joan", "https://ajsantjoan.net/ca"),
-    ("Ajuntament de Sant Llorenç des Cardassar", "https://ajsantllorenc.net/ca"),
-    ("Ajuntament de Santa Eugènia", "https://ajsantaeugenia.net/ca"),
-    ("Ajuntament de Santa Margalida", "https://ajsantamargalida.net/ca"),
-    ("Ajuntament de Santa Maria del Camí", "https://ajsantamariadelcami.net/ca"),
-    ("Ajuntament de Santanyí", "https://ajsantanyi.net/ca"),
-    ("Ajuntament de Selva", "https://ajselva.net/ca"),
-    ("Ajuntament de Sencelles", "https://ajsencelles.net/ca"),
-    ("Ajuntament de Ses Salines", "https://ajsessalines.net/ca"),
-    ("Ajuntament de Sineu", "https://ajsineu.net/ca"),
-    ("Ajuntament de Sóller", "https://www.soller.es/"),
-    ("Ajuntament de Son Servera", "https://www.sonservera.es/"),
-    ("Ajuntament de Valldemossa", "https://ajvalldemossa.net/ca"),
-    ("Ajuntament de Vilafranca de Bonany", "https://ajvilafrancadebonany.net/ca"),
+    ("Ajuntament d'Alaró", "[https://ajalaro.net/ca](https://ajalaro.net/ca)"),
+    ("Ajuntament d'Alcúdia", "[https://www.alcudia.net/](https://www.alcudia.net/)"),
+    ("Ajuntament d'Algaida", "[https://ajalgaida.net/ca](https://ajalgaida.net/ca)"),
+    ("Ajuntament d'Andratx", "[https://www.andratx.net/ca](https://www.andratx.net/ca)"),
+    ("Ajuntament d'Ariany", "[https://ajariany.net/ca](https://ajariany.net/ca)"),
+    ("Ajuntament d'Artà", "[https://www.arta.cat/](https://www.arta.cat/)"),
+    ("Ajuntament de Banyalbufar", "[https://ajbanyalbufar.net/ca](https://ajbanyalbufar.net/ca)"),
+    ("Ajuntament de Binissalem", "[https://www.ajbinissalem.net/](https://www.ajbinissalem.net/)"),
+    ("Ajuntament de Búger", "[https://ajbuger.net/ca](https://ajbuger.net/ca)"),
+    ("Ajuntament de Bunyola", "[https://ajbunyola.net/ca](https://ajbunyola.net/ca)"),
+    ("Ajuntament de Calvià", "[https://www.calvia.com/](https://www.calvia.com/)"),
+    ("Ajuntament de Campanet", "[https://ajcampanet.net/ca](https://ajcampanet.net/ca)"),
+    ("Ajuntament de Campos", "[https://ajcampos.net/ca](https://ajcampos.net/ca)"),
+    ("Ajuntament de Capdepera", "[https://www.ajcapdepera.net/ca](https://www.ajcapdepera.net/ca)"),
+    ("Ajuntament de Consell", "[https://ajconsell.net/ca](https://ajconsell.net/ca)"),
+    ("Ajuntament de Costitx", "[https://www.ajcostitx.net/ca](https://www.ajcostitx.net/ca)"),
+    ("Ajuntament de Deià", "[https://www.ajdeia.net/ca](https://www.ajdeia.net/ca)"),
+    ("Ajuntament d'Escorca", "[https://ajescorca.net/ca](https://ajescorca.net/ca)"),
+    ("Ajuntament d'Esporles", "[https://ajesporles.net/ca](https://ajesporles.net/ca)"),
+    ("Ajuntament d'Estellencs", "[https://www.ajestellencs.net/ca](https://www.ajestellencs.net/ca)"),
+    ("Ajuntament de Felanitx", "[https://www.felanitx.org/](https://www.felanitx.org/)"),
+    ("Ajuntament de Fornalutx", "[https://www.ajfornalutx.net/ca](https://www.ajfornalutx.net/ca)"),
+    ("Ajuntament d'Inca", "[https://incaciutat.com/](https://incaciutat.com/)"),
+    ("Ajuntament de Lloret de Vistalegre", "[https://www.ajlloretdevistalegre.net/ca](https://www.ajlloretdevistalegre.net/ca)"),
+    ("Ajuntament de Lloseta", "[https://www.ajlloseta.net/ca](https://www.ajlloseta.net/ca)"),
+    ("Ajuntament de Llubí", "[https://www.ajllubi.net/ca](https://www.ajllubi.net/ca)"),
+    ("Ajuntament de Llucmajor", "[https://www.llucmajor.org/ca](https://www.llucmajor.org/ca)"),
+    ("Ajuntament de Manacor", "[https://www.manacor.org/ca](https://www.manacor.org/ca)"),
+    ("Ajuntament de Mancor de la Vall", "[https://ajmancordelavall.net/ca](https://ajmancordelavall.net/ca)"),
+    ("Ajuntament de Maria de la Salut", "[https://ajmariadelasalut.net/ca](https://ajmariadelasalut.net/ca)"),
+    ("Ajuntament de Marratxí", "[https://www.marratxi.es/](https://www.marratxi.es/)"),
+    ("Ajuntament de Montuïri", "[https://ajmontuiri.net/ca](https://ajmontuiri.net/ca)"),
+    ("Ajuntament de Muro", "[https://ajmuro.net/ca](https://ajmuro.net/ca)"),
+    ("Ajuntament de Petra", "[https://ajpetra.net/ca](https://ajpetra.net/ca)"),
+    ("Ajuntament de Pollença", "[https://ajpollenca.net/ca](https://ajpollenca.net/ca)"),
+    ("Ajuntament de Porreres", "[https://ajporreres.net/ca](https://ajporreres.net/ca)"),
+    ("Ajuntament de Puigpunyent", "[https://ajpuigpunyent.net/ca](https://ajpuigpunyent.net/ca)"),
+    ("Ajuntament de Sa Pobla", "[https://sapobla.cat/ca](https://sapobla.cat/ca)"),
+    ("Ajuntament de Sant Joan", "[https://ajsantjoan.net/ca](https://ajsantjoan.net/ca)"),
+    ("Ajuntament de Sant Llorenç des Cardassar", "[https://ajsantllorenc.net/ca](https://ajsantllorenc.net/ca)"),
+    ("Ajuntament de Santa Eugènia", "[https://ajsantaeugenia.net/ca](https://ajsantaeugenia.net/ca)"),
+    ("Ajuntament de Santa Margalida", "[https://ajsantamargalida.net/ca](https://ajsantamargalida.net/ca)"),
+    ("Ajuntament de Santa Maria del Camí", "[https://ajsantamariadelcami.net/ca](https://ajsantamariadelcami.net/ca)"),
+    ("Ajuntament de Santanyí", "[https://ajsantanyi.net/ca](https://ajsantanyi.net/ca)"),
+    ("Ajuntament de Selva", "[https://ajselva.net/ca](https://ajselva.net/ca)"),
+    ("Ajuntament de Sencelles", "[https://ajsencelles.net/ca](https://ajsencelles.net/ca)"),
+    ("Ajuntament de Ses Salines", "[https://ajsessalines.net/ca](https://ajsessalines.net/ca)"),
+    ("Ajuntament de Sineu", "[https://ajsineu.net/ca](https://ajsineu.net/ca)"),
+    ("Ajuntament de Sóller", "[https://www.soller.es/](https://www.soller.es/)"),
+    ("Ajuntament de Son Servera", "[https://www.sonservera.es/](https://www.sonservera.es/)"),
+    ("Ajuntament de Valldemossa", "[https://ajvalldemossa.net/ca](https://ajvalldemossa.net/ca)"),
+    ("Ajuntament de Vilafranca de Bonany", "[https://ajvilafrancadebonany.net/ca](https://ajvilafrancadebonany.net/ca)"),
 ]
 # --------------------
 
 MODELS_CLASSIFICACIO = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
 
-WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
-WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
-WP_CRON_URL = "https://uepmallorca.app/wp-cron.php?doing_wp_cron"
+WP_BASE_URL = "[https://uepmallorca.app/wp-json/wp/v2](https://uepmallorca.app/wp-json/wp/v2)"
+WP_ALT_BASE_URL = "[https://uepmallorca.app/index.php?rest_route=/wp/v2](https://uepmallorca.app/index.php?rest_route=/wp/v2)"
+WP_CRON_URL = "[https://uepmallorca.app/wp-cron.php?doing_wp_cron](https://uepmallorca.app/wp-cron.php?doing_wp_cron)"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
 
 BROWSER_HEADERS = {
@@ -181,6 +181,26 @@ PARAMETRES_RASTREIG = {
     "fbclid", "gclid"
 }
 
+PATRONS_FARCIMENT_INSTITUCIONAL = (
+    re.compile(
+        r"^(?:tota\s+la\s+informaci[oó]|tots\s+els\s+detalls|el\s+programa\s+complet)\s+"
+        r"(?:institucional|completa|detallada|addicional|del\s+cicle|de\s+l'esdeveniment)?\s*"
+        r"(?:es\s+troba|est[aà]|es\s+pot|es\s+poden)\s+"
+        r"(?:accessible|disponible|consultar|trobar)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:per\s+a\s+m[eé]s\s+informaci[oó]|m[eé]s\s+informaci[oó])\s*"
+        r"(?:,?\s*(?:podeu|es\s+pot)\s+(?:consultar|visitar|accedir)|a\s+(?:la\s+p[aà]gina|el\s+web|el\s+portal)|al\s+web)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:la\s+informaci[oó]\s+institucional|la\s+nota\s+completa)\s+"
+        r"(?:es\s+troba|est[aà])\s+(?:accessible|disponible)\b",
+        re.IGNORECASE,
+    ),
+)
+
 
 def _norm_ascii(text):
     if not text:
@@ -193,6 +213,15 @@ def normalitzar_toponim_palma(text):
     if not text:
         return text
     return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
+
+
+def _eliminar_paragrafs_farciment_institucional(soup):
+    for p in list(soup.find_all("p")):
+        text_p = p.get_text(" ", strip=True)
+        if not text_p or len(text_p) > 220:
+            continue
+        if any(patro.search(text_p) for patro in PATRONS_FARCIMENT_INSTITUCIONAL):
+            p.decompose()
 
 
 def netejar_url(url):
@@ -725,7 +754,7 @@ Retorna EXCLUSIVAMENT JSON vàlid:
 Redacta una **notícia periodística individual** en català a partir EXCLUSIVAMENT d'aquesta novetat de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avis_dates_teatre}
 - **Piràmide invertida i 5W:** El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què. Si l'acte se celebra fora de Mallorca, destaca des del primer paràgraf els artistes, creadors o institucions de Mallorca que hi participen o l'impulsen.
 - **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4).
-- **Enllaç oficial:** Integra de manera natural un sol enllaç HTML net cap a la font (<a href="{items_filtrats[0]['url']}" target="_blank" rel="noopener noreferrer">Més informació a {font_cfg['nom']}</a>).
+- **Enllaç oficial sense farciment:** Integra un sol enllaç HTML net (`<a href="{items_filtrats[0]['url']}" target="_blank" rel="noopener noreferrer">nom de l'entitat o recurs</a>`) ancorat sobre una paraula o nom real dins d'una frase informativa (per exemple: *«segons ha detallat l'<a href="...">Ajuntament de Manacor</a>»*). No creïs mai un paràgraf de tancament només per dir que la informació és al web.
 - **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
   * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
   * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, un concert puntual, una sola funció teatral o una única presentació de llibre), ni tampoc si és una novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació dins dels paràgrafs.
@@ -735,7 +764,7 @@ Redacta una **notícia periodística individual** en català a partir EXCLUSIVAM
 Redacta **UN ÚNIC ARTICLE PERIODÍSTIC AGRUPAT** en català que reuneixi les **{len(items_filtrats)} propostes culturals immediates** de **{font_cfg['nom']}** (avui és {data_avui_iso}).{avis_dates_teatre}
 - **Primer paràgraf (lead):** Resumeix de manera directa i clara el conjunt d'anuncis o propostes culturals d'aquesta setmana a **{font_cfg['nom']}** responent les 5W principals.
 - **Cos de l'article:** Dedica un bloc amb subtítol `<h2>...</h2>` a **cadascuna de les {len(items_filtrats)} propostes** (NO utilitzis H3 ni H4), explicant tots els detalls rellevants (protagonistes, dies, espais, horaris, contingut) sense inventar res.
-- **Enllaços directes:** Al final de cada bloc `<h2>`, integra un enllaç HTML net cap a la seva fitxa oficial (`<a href="URL_DE_LA_NOVETAT" target="_blank" rel="noopener noreferrer">Fitxa i entrades a {font_cfg['nom']}</a>`).
+- **Enllaços directes sense farciment:** Dins de cada bloc `<h2>`, ancora l'enllaç HTML net (`<a href="URL_DE_LA_NOVETAT" target="_blank" rel="noopener noreferrer">nom de l'obra o acte</a>`) sobre una paraula real de la narració, evitant frases formulàries de tancament.
 - No afegeixis un bloc final redundant de `<h2>Dades pràctiques</h2>`, ja que les dades de cada proposta van dins del seu propi apartat `<h2>`.
 """
 
@@ -748,6 +777,7 @@ Redacta la notícia en català a partir del material proporcionat, aprofitant ca
 REGLES ESTRICTES D'EXACTITUD, ESTIL I ANTI-FARCIMENT (IDÈNTIQUES AL LECTOR DE CORREUS):
 - **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original.
 - **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article.
+- **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
 - **PROHIBIT CITAR METADADES INTERNES:** No esmentis MAI `DATA_METADADES_PAGINA`, noms de responsables de premsa ni referències a tràmits administratius electrònics.
 - **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
 - **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
@@ -858,6 +888,7 @@ def publicar_a_wordpress(article, imatge, font_nom=""):
         h_sub.name = "h2"
     for img_tag in soup.find_all(["img", "figure"]):
         img_tag.decompose()
+    _eliminar_paragrafs_farciment_institucional(soup)
     contingut = str(soup)
 
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
