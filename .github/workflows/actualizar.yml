@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: uep-repo-sync
+  cancel-in-progress: false
+
 jobs:
   actualizar:
     runs-on: ubuntu-latest
@@ -29,8 +33,6 @@ jobs:
         run: python indexador.py
 
       - name: Guardar y subir hemeroteca_vectors.json
-        run: |
-          - name: Guardar cambios en el repositorio
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
