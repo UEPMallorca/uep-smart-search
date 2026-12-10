@@ -182,8 +182,8 @@ PARAULES_IMATGE_IGNORAR = (
     "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
     "footer", "header", "capcalera", "cabecera", "pie", "peu", "escudo", "escut",
     "banner", "franja", "separador", "divider", "bullet", "fletxa", "flecha", "arrow",
-    "marca-consell", "placeholder", "default", "avatar", "spinner", "loading", "qr",
-    "viewstripo.email", "stripo.email", "hero-poster", "home_feature"
+    "marca-consell", "cunya", "cunyalila", "placeholder", "default", "avatar",
+    "spinner", "loading", "qr", "viewstripo.email", "stripo.email", "hero-poster", "home_feature"
 )
 
 PARAMETRES_RASTREIG = {
@@ -947,6 +947,40 @@ def _localitzar_contenidor_article(soup, url):
     return soup.body or soup
 
 
+def _recollir_urls_imatge_zona(zona, base_url):
+    candidates = []
+    for img_tag in zona.find_all("img"):
+        u = _url_imatge_de_tag(img_tag, base_url=base_url)
+        alt_text = img_tag.get("alt", "")
+        if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
+            candidates.append(u)
+
+    for source_tag in zona.find_all("source"):
+        srcset = (source_tag.get("srcset") or "").strip()
+        if srcset:
+            parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
+            if parts:
+                u_src = urljoin(base_url, parts[-1])
+                if not any(p in u_src.lower() for p in PARAULES_IMATGE_IGNORAR):
+                    candidates.append(u_src)
+
+    for a_tag in zona.find_all("a", href=True):
+        href = urljoin(base_url, a_tag["href"].strip())
+        low = href.lower().split("?")[0]
+        if low.endswith((".jpg", ".jpeg", ".png", ".webp")) or "/documents/" in low or "/image/journal/" in href.lower() or "/sites/default/files/" in low:
+            if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
+                candidates.append(href)
+
+    for elem_bg in zona.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
+        m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
+        if m_bg and m_bg.group(1):
+            u_bg = urljoin(base_url, m_bg.group(1).strip())
+            if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
+                candidates.append(u_bg)
+
+    return candidates
+
+
 def llegir_enllac_nota_premsa(url):
     try:
         r = _peticio_http_externa(url, timeout=22)
@@ -963,10 +997,12 @@ def llegir_enllac_nota_premsa(url):
         soup = BeautifulSoup(r.text, "html.parser")
         imatges_web = []
         vistos_hash = set()
+        urls_provades = set()
 
         def afegir_si_valida(img_url, origen):
-            if not img_url or len(imatges_web) >= 5:
+            if not img_url or img_url in urls_provades or len(imatges_web) >= 5:
                 return
+            urls_provades.add(img_url)
             img_ok = _descarregar_imatge_url(img_url, referer=url, mode_lectura=False)
             if img_ok and img_ok["hash"] not in vistos_hash:
                 vistos_hash.add(img_ok["hash"])
@@ -991,45 +1027,20 @@ def llegir_enllac_nota_premsa(url):
 
         contenidor = _localitzar_contenidor_article(soup, url)
 
-        candidates_web = []
-        for img_tag in contenidor.find_all("img"):
-            u = _url_imatge_de_tag(img_tag, base_url=url)
-            alt_text = img_tag.get("alt", "")
-            if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
-                candidates_web.append(u)
-
-        for source_tag in contenidor.find_all("source"):
-            srcset = (source_tag.get("srcset") or "").strip()
-            if srcset:
-                parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
-                if parts:
-                    u_src = urljoin(url, parts[-1])
-                    if not any(p in u_src.lower() for p in PARAULES_IMATGE_IGNORAR):
-                        candidates_web.append(u_src)
-
-        for a_tag in contenidor.find_all("a", href=True):
-            href = urljoin(url, a_tag["href"].strip())
-            low = href.lower().split("?")[0]
-            if low.endswith((".jpg", ".jpeg", ".png", ".webp")) or "/documents/" in low or "/image/journal/" in href.lower() or "/sites/default/files/" in low:
-                if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
-                    candidates_web.append(href)
-
-        for elem_bg in contenidor.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
-            m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
-            if m_bg and m_bg.group(1):
-                u_bg = urljoin(url, m_bg.group(1).strip())
-                if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
-                    candidates_web.append(u_bg)
-
-        urls_vistes = set()
-        for u in candidates_web:
-            if u in urls_vistes:
-                continue
-            urls_vistes.add(u)
+        # 1) Cercar primer dins el contenidor estret de la notícia
+        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:10]:
             afegir_si_valida(u, "IMG WEB article")
 
-        for u_meta in meta_urls:
-            afegir_si_valida(u_meta, "IMG WEB meta")
+        # 2) Si la foto principal va en un bloc germà fora de .asset-full-content (ex. Consell de Mallorca), cercar a tot el cos net
+        cos_general = soup.body or soup
+        if not imatges_web and contenidor is not cos_general:
+            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:12]:
+                afegir_si_valida(u, "IMG WEB pàgina")
+
+        # 3) Només com a darrer recurs si no hi ha cap imatge al cos, usar og:image / twitter:image
+        if not imatges_web:
+            for u_meta in meta_urls:
+                afegir_si_valida(u_meta, "IMG WEB meta")
 
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
