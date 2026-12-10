@@ -32,6 +32,7 @@ FITXER_REGISTRE = "correus_processats.json"
 MAX_CORREUS_PER_EXECUCIO = 20
 IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 MAX_MIDA_IMATGE_PX = 1200
+MAX_MIDA_IMATGE_LECTURA_PX = 1600
 
 # Autors de cròniques (es publiquen íntegrament sense modificar ni una paraula i amb la seva firma)
 AUTORS_CRONIQUES = [
@@ -67,7 +68,7 @@ AUTORS_CRONIQUES = [
 # --------------------
 
 MODELS_CLASSIFICACIO = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
+MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
@@ -85,6 +86,58 @@ IMAP_USER = os.environ["IMAP_USER"]
 IMAP_PASSWORD = os.environ["IMAP_PASSWORD"]
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+SCHEMA_FASE1 = types.Schema(
+    type=types.Type.OBJECT,
+    properties={
+        "es_embargada": types.Schema(type=types.Type.BOOLEAN),
+        "es_noticia_cultural_mallorca": types.Schema(type=types.Type.BOOLEAN),
+        "motiu_descart": types.Schema(type=types.Type.STRING),
+        "categoria_slug": types.Schema(type=types.Type.STRING),
+        "titol": types.Schema(type=types.Type.STRING),
+        "frase_clau": types.Schema(type=types.Type.STRING),
+        "metadescripcio": types.Schema(type=types.Type.STRING),
+        "etiquetes": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+        "esdeveniment_data_iso": types.Schema(type=types.Type.STRING),
+        "esdeveniment_hora_iso": types.Schema(type=types.Type.STRING),
+        "esdeveniment_lloc": types.Schema(type=types.Type.STRING),
+    },
+    required=[
+        "es_embargada",
+        "es_noticia_cultural_mallorca",
+        "motiu_descart",
+        "categoria_slug",
+        "titol",
+        "frase_clau",
+        "metadescripcio",
+        "etiquetes",
+        "esdeveniment_data_iso",
+        "esdeveniment_hora_iso",
+        "esdeveniment_lloc",
+    ],
+)
+
+SCHEMA_CRONICA = types.Schema(
+    type=types.Type.OBJECT,
+    properties={
+        "es_noticia_cultural_mallorca": types.Schema(type=types.Type.BOOLEAN),
+        "motiu_descart": types.Schema(type=types.Type.STRING),
+        "categoria_slug": types.Schema(type=types.Type.STRING),
+        "titol": types.Schema(type=types.Type.STRING),
+        "frase_clau": types.Schema(type=types.Type.STRING),
+        "metadescripcio": types.Schema(type=types.Type.STRING),
+        "etiquetes": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+    },
+    required=[
+        "es_noticia_cultural_mallorca",
+        "motiu_descart",
+        "categoria_slug",
+        "titol",
+        "frase_clau",
+        "metadescripcio",
+        "etiquetes",
+    ],
+)
 
 DOMINIS_ENLLAC_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
@@ -179,6 +232,19 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
         re.IGNORECASE,
     ),
 )
+
+
+def _parsejar_json_segur(text_resposta):
+    txt = (text_resposta or "").strip()
+    txt = re.sub(r"^```json\s*", "", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\s*```$", "", txt)
+    try:
+        return json.loads(txt)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", txt, flags=re.DOTALL)
+        if m:
+            return json.loads(m.group(0))
+        raise
 
 
 def detectar_embargo_premsa(correu):
@@ -506,8 +572,14 @@ def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
     return fons
 
 
-def validar_imatge(dades_bytes, nom_referencia=""):
-    if not dades_bytes or len(dades_bytes) < 9 * 1024:
+def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False):
+    """
+    - mode_lectura=True: accepta comunicats amb text sobre fons llis, cartells molt verticals
+      i conserva la resolució original sense franges laterals perquè Gemini llegeixi tot el text.
+    - mode_lectura=False: prepara una imatge apta per a portada destacada de WordPress.
+    """
+    mida_min_bytes = 4 * 1024 if mode_lectura else 7 * 1024
+    if not dades_bytes or len(dades_bytes) < mida_min_bytes:
         return None
     nom_low = (nom_referencia or "").lower()
     if any(p in nom_low for p in PARAULES_IMATGE_IGNORAR):
@@ -515,14 +587,20 @@ def validar_imatge(dades_bytes, nom_referencia=""):
     try:
         img = Image.open(io.BytesIO(dades_bytes))
         ample_orig, alt_orig = img.size
-        if ample_orig < 220 or alt_orig < 180:
+        min_w, min_h = (180, 140) if mode_lectura else (220, 180)
+        if ample_orig < min_w or alt_orig < min_h:
             return None
         ratio = ample_orig / float(alt_orig)
-        if ratio > 2.8 or ratio < 0.30:
-            return None
+        if mode_lectura:
+            if ratio > 4.0 or ratio < 0.15:
+                return None
+        else:
+            if ratio > 2.8 or ratio < 0.25:
+                return None
 
         thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
-        if thumb_colors is not None and len(thumb_colors) < 22:
+        min_colors = 3 if mode_lectura else 6
+        if thumb_colors is not None and len(thumb_colors) < min_colors:
             return None
 
         era_horitzontal_o_quadrada = ratio >= 0.88
@@ -536,7 +614,11 @@ def validar_imatge(dades_bytes, nom_referencia=""):
         else:
             img_rgb = img.convert("RGB")
 
-        if ratio < 0.85:
+        if mode_lectura:
+            img_final = img_rgb
+            if img_final.width > MAX_MIDA_IMATGE_LECTURA_PX or img_final.height > MAX_MIDA_IMATGE_LECTURA_PX:
+                img_final.thumbnail((MAX_MIDA_IMATGE_LECTURA_PX, MAX_MIDA_IMATGE_LECTURA_PX), Image.Resampling.LANCZOS)
+        elif ratio < 0.85:
             img_final = _convertir_vertical_a_rectangular(img_rgb, ample_obj=MAX_MIDA_IMATGE_PX, alt_obj=900)
         else:
             img_final = img_rgb
@@ -545,7 +627,7 @@ def validar_imatge(dades_bytes, nom_referencia=""):
 
         ample, alt = img_final.size
         buf = io.BytesIO()
-        img_final.save(buf, format="JPEG", quality=88, optimize=True)
+        img_final.save(buf, format="JPEG", quality=90 if mode_lectura else 88, optimize=True)
         dades_finals = buf.getvalue()
 
         digest = hashlib.md5(dades_finals).hexdigest()
@@ -578,7 +660,7 @@ def _url_imatge_de_tag(img_tag, base_url=""):
     return ""
 
 
-def _descarregar_imatge_url(url, referer=""):
+def _descarregar_imatge_url(url, referer="", mode_lectura=False):
     if not url or not url.startswith(("http://", "https://")):
         return None
     try:
@@ -590,7 +672,7 @@ def _descarregar_imatge_url(url, referer=""):
             ctype = (r.headers.get("Content-Type") or "").lower()
             if ctype and not (ctype.startswith("image/") or "octet-stream" in ctype):
                 return None
-            return validar_imatge(r.content, url)
+            return validar_imatge(r.content, url, mode_lectura=mode_lectura)
     except Exception:
         pass
     return None
@@ -671,9 +753,10 @@ def extreure_odt_i_imatges(dades_bytes):
 
 
 def extreure_imatges_html(html_body):
-    imatges = []
+    imatges_portada = []
+    imatges_lectura = []
     if not html_body:
-        return imatges
+        return imatges_portada, imatges_lectura
     soup = BeautifulSoup(html_body, "html.parser")
     urls_candidates = []
 
@@ -693,13 +776,16 @@ def extreure_imatges_html(html_body):
         if u in vistes:
             continue
         vistes.add(u)
-        img_ok = _descarregar_imatge_url(u)
-        if img_ok:
-            print(f"  [IMG HTML] Trobada: {u[:80]} ({img_ok['ample']}x{img_ok['alt']} px)")
-            imatges.append(img_ok)
-        if len(imatges) >= 3:
+        img_lec = _descarregar_imatge_url(u, mode_lectura=True)
+        if img_lec:
+            print(f"  [IMG HTML] Trobada: {u[:80]} ({img_lec['ample']}x{img_lec['alt']} px)")
+            imatges_lectura.append(img_lec)
+            img_por = _descarregar_imatge_url(u, mode_lectura=False)
+            if img_por:
+                imatges_portada.append(img_por)
+        if len(imatges_lectura) >= 4:
             break
-    return imatges
+    return imatges_portada, imatges_lectura
 
 
 def extreure_enllacos_utils(html_body, text_body):
@@ -800,7 +886,7 @@ def llegir_enllac_nota_premsa(url):
         def afegir_si_valida(img_url, origen):
             if not img_url or len(imatges_web) >= 5:
                 return
-            img_ok = _descarregar_imatge_url(img_url, referer=url)
+            img_ok = _descarregar_imatge_url(img_url, referer=url, mode_lectura=False)
             if img_ok and img_ok["hash"] not in vistos_hash:
                 vistos_hash.add(img_ok["hash"])
                 print(f"  [{origen}] Trobada: {img_url[:85]} ({img_ok['ample']}x{img_ok['alt']} px)")
@@ -889,6 +975,8 @@ def parsejar_correu(raw_bytes):
     pdfs_escanejats = []
     imatges_adjunts = []
     imatges_inline_correu = []
+    imatges_lectura_adjunts = []
+    imatges_lectura_inline = []
 
     for part in msg.walk():
         if part.is_multipart():
@@ -936,20 +1024,30 @@ def parsejar_correu(raw_bytes):
                 adjunts_raw.append(txt_odt.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:16000]}")
         elif content_type.startswith("image/"):
-            img_ok = validar_imatge(payload, filename)
-            if img_ok:
-                es_inline_plantilla = (
-                    "inline" in disposition
-                    or bool(content_id)
-                    or not filename
-                    or re.match(r"^image\d+\.(png|jpe?g|gif)$", filename_low)
-                )
+            es_inline_plantilla = (
+                "inline" in disposition
+                or bool(content_id)
+                or not filename
+                or re.match(r"^image\d+\.(png|jpe?g|gif)$", filename_low)
+            )
+            img_lec = validar_imatge(payload, filename, mode_lectura=True)
+            img_por = validar_imatge(payload, filename, mode_lectura=False)
+
+            if img_lec:
                 if es_inline_plantilla:
-                    print(f"  [IMG INLINE CORREU] Detectada: '{filename or content_type}' ({img_ok['ample']}x{img_ok['alt']} px)")
-                    imatges_inline_correu.append(img_ok)
+                    imatges_lectura_inline.append(img_lec)
                 else:
-                    print(f"  [IMG ADJUNT REAL] Trobada: '{filename}' ({img_ok['ample']}x{img_ok['alt']} px)")
-                    imatges_adjunts.append(img_ok)
+                    imatges_lectura_adjunts.append(img_lec)
+
+            if img_por:
+                if es_inline_plantilla:
+                    print(f"  [IMG INLINE CORREU] Detectada: '{filename or content_type}' ({img_por['ample']}x{img_por['alt']} px)")
+                    imatges_inline_correu.append(img_por)
+                else:
+                    print(f"  [IMG ADJUNT REAL] Trobada: '{filename}' ({img_por['ample']}x{img_por['alt']} px)")
+                    imatges_adjunts.append(img_por)
+            elif img_lec:
+                print(f"  [IMG LECTURA/COMUNICAT] Trobada per llegir text: '{filename or content_type}' ({img_lec['ample']}x{img_lec['alt']} px)")
 
     cos_text = "\n".join(text_pla).strip()
     cos_html = "\n".join(text_html).strip()
@@ -972,8 +1070,11 @@ def parsejar_correu(raw_bytes):
             imatges_web.extend(imgs_web)
 
     imatges_html = list(imatges_inline_correu)
+    imatges_lectura_html = list(imatges_lectura_inline)
     if not imatges_adjunts and not imatges_web and cos_html:
-        imatges_html.extend(extreure_imatges_html(cos_html))
+        imgs_h_por, imgs_h_lec = extreure_imatges_html(cos_html)
+        imatges_html.extend(imgs_h_por)
+        imatges_lectura_html.extend(imgs_h_lec)
 
     criteri_ordre = lambda x: (x.get("nativa_horitzontal", False), x.get("area_orig", x["ample"] * x["alt"]))
     imatges_adjunts.sort(key=criteri_ordre, reverse=True)
@@ -981,20 +1082,28 @@ def parsejar_correu(raw_bytes):
     imatges_html.sort(key=criteri_ordre, reverse=True)
 
     candidates_ordenades = imatges_adjunts + imatges_web + imatges_html
-
     uniques = []
     vistos_hash = set()
     for im in candidates_ordenades:
         if im["hash"] not in vistos_hash:
             vistos_hash.add(im["hash"])
             uniques.append(im)
-
     imatges_finals = uniques[:1]
+
+    # Llista d'imatges per a visió/OCR (comunicats i cartells amb text incrustat)
+    candidates_lectura = imatges_lectura_adjunts + imatges_lectura_html + imatges_web
+    uniques_lectura = []
+    vistos_hash_lec = set()
+    for im in candidates_lectura:
+        if im["hash"] not in vistos_hash_lec:
+            vistos_hash_lec.add(im["hash"])
+            uniques_lectura.append(im)
+    imatges_lectura_finals = uniques_lectura[:4]
 
     if imatges_finals:
         print(f"  [IMG DESTACADA] Seleccionada única imatge: {imatges_finals[0]['ample']}x{imatges_finals[0]['alt']} px")
     else:
-        print("  [IMG] Cap imatge vàlida detectada en aquest correu.")
+        print("  [IMG] Cap imatge de portada detectada en aquest correu.")
 
     return {
         "message_id": message_id,
@@ -1008,6 +1117,7 @@ def parsejar_correu(raw_bytes):
         "textos_web": "\n\n".join(textos_web)[:22000],
         "enllacos": enllacos,
         "imatges": imatges_finals,
+        "imatges_lectura": imatges_lectura_finals,
         "pdfs_escanejats": pdfs_escanejats[:1],
     }
 
@@ -1020,15 +1130,41 @@ def _construir_material_base(correu):
         enllacos_info.append(f"- Domini web del remitent: {correu['web_remitent']}")
     bloc_enllacos = "\n".join(enllacos_info) if enllacos_info else "Cap enllaç extern detectat."
 
+    avis_imatges = ""
+    if correu.get("imatges_lectura"):
+        avis_imatges = (
+            f"\n--- IMATGES ADJUNTES PER LLEGIR ({len(correu['imatges_lectura'])}) ---\n"
+            "ATENCIÓ: S'adjunten imatges/cartells/comunicats del correu. Llegeix-ne TOT el text visible.\n"
+        )
+
     return (
         f"REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR: {correu['remitent']}\n"
         f"ASSUMPTE: {correu['assumpte']}\n"
         f"DATA_ENVIAMENT_EMAIL_IGNORAR: {correu['data']}\n\n"
-        f"--- ENLLAÇOS I WEB DEL REMITENT ---\n{bloc_enllacos}\n\n"
+        f"--- ENLLAÇOS I WEB DEL REMITENT ---\n{bloc_enllacos}\n"
+        f"{avis_imatges}\n"
         f"--- COS DEL MISSATGE ---\n{correu['cos_text']}\n\n"
         f"{correu['adjunts_text']}\n\n"
         f"{correu['textos_web']}"
     ).strip()
+
+
+def _adjuntar_parts_multimodals(contents, correu):
+    imgs_per_llegir = correu.get("imatges_lectura") or correu.get("imatges") or []
+    for im in imgs_per_llegir[:4]:
+        contents.append(
+            types.Part.from_bytes(
+                data=im["bytes"],
+                mime_type=im["mime"],
+            )
+        )
+    for pdf_bytes in correu.get("pdfs_escanejats", []):
+        contents.append(
+            types.Part.from_bytes(
+                data=pdf_bytes,
+                mime_type="application/pdf",
+            )
+        )
 
 
 def _processar_cronica_integra(correu, autor_cfg, entrades_existents_wp):
@@ -1055,17 +1191,6 @@ Si ja hi és, retorna `"es_noticia_cultural_mallorca": false` i indica-ho a `"mo
 - `"frase_clau"`: Paraula o frase clau SEO de 2 a 4 paraules que aparegui al text original (respectant l'idioma en què estigui escrita la crònica).
 - `"metadescripcio"`: Meta descripció SEO de màxim 140 caràcters en el mateix idioma de la crònica que inclogui la `frase_clau`.
 - `"etiquetes"`: Llista de 3 a 5 etiquetes rellevants (incloent el nom de l'autor "{autor_cfg['nom_canon']}" i protagonistes/espais).
-
-Retorna EXCLUSIVAMENT un objecte JSON vàlid:
-{{
-  "es_noticia_cultural_mallorca": true,
-  "motiu_descart": "",
-  "categoria_slug": "cultura",
-  "titol": "...",
-  "frase_clau": "...",
-  "metadescripcio": "...",
-  "etiquetes": ["{autor_cfg['nom_canon']}", "Cultura", "Mallorca"]
-}}
 """
     material_cronica = (
         f"AUTOR: {autor_cfg['nom_canon']}\n"
@@ -1082,14 +1207,12 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid:
         types.GenerateContentConfig(
             system_instruction=prompt_seo_cronica,
             temperature=0.1,
-            max_output_tokens=2048,
+            max_output_tokens=4096,
             response_mime_type="application/json",
+            response_schema=SCHEMA_CRONICA,
         )
     )
-    txt = (resp.text or "").strip()
-    txt = re.sub(r"^```json\s*", "", txt, flags=re.IGNORECASE)
-    txt = re.sub(r"\s*```$", "", txt)
-    metadades = json.loads(txt)
+    metadades = _parsejar_json_segur(resp.text)
 
     if not metadades.get("es_noticia_cultural_mallorca"):
         return metadades
@@ -1117,93 +1240,65 @@ def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp)
     entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
 
     prompt_fase1 = f"""
-Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, ODT, enllaços, cartells o butlletins editorials).
+Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
+
+LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
+- Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta**. Llegeix íntegrament tot el text visible dins les imatges adjuntes abans de classificar.
 
 TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUBLICAR):
-- Revisa el text, els adjunts i qualsevol imatge o cartell adjunt. Si el correu indica expressament que la informació o nota de premsa és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR SOTA CAP CONCEPTE**.
-- En aquest cas, retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
+- Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
+- Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
 
-TASCA 1 — FILTRATGE I CONTROL ESTRICTE DE DUPLICATS:
-1) ACTES PRESENCIALS A MALLORCA:
-   - S'accepten tots els actes culturals presencials (concerts, teatre, exposicions, fires, xerrades, presentacions) que tinguin lloc a MALLORCA.
+TASCA 1 — FILTRATGE D'ACTES CULTURALS I FESTIUS I CONTROL ESTRICTE DE DUPLICATS:
+1) ACTES CULTURALS, COMUNICATS DEL SECTOR CULTURAL I FESTES A MALLORCA:
+   - S'accepten els actes culturals i festius dirigits al públic general (concerts, teatre, dansa, exposicions, presentacions de llibres, cinema, xerrades culturals, festes populars, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
+   - S'accepten també els **comunicats o posicionaments d'entitats i associacions culturals de Mallorca** (per exemple, associacions d'artistes, comissaris, galeristes, músics, escriptors o gestors culturals de les Illes Balears).
+   - **DESCARTA ESTRICTAMENT** qualsevol crida o obertura d'inscripcions dirigida a paradistes, venedors, artesans comercials, foodtrucks o per muntar barres en mercats, mostres o festes.
 2) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA:
    - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe i rellevant amb Mallorca**:
      * Participació d'artistes, companyies, músics, escriptors, comissaris o creadors mallorquins o residents a Mallorca.
-     * Projectes, gires o exposicions impulsats, produïts o patrocinats per institucions o entitats de Mallorca (Consell de Mallorca, Ajuntament de Palma, Institut d'Estudis Baleàrics - IEB, Fundació Miró Mallorca, Es Baluard, Teatre Principal, etc.).
+     * Projectes, gires o exposicions impulsats, produïts o patrocinats per institucions o entitats de Mallorca.
 3) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA NACIONAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
    - Grans premis i gales culturals de referència a Espanya (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, etc.).
    - Grans festivals o cites culturals de primer nivell estatal (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid, etc.).
    - Nomenaments, efemèrides o anuncis oficials d'institucions culturals estatals de primer ordre (Acadèmia de Cinema, RAE, SGAE, Ministeri de Cultura, etc.) amb impacte cultural general.
-   - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats (per exemple, un concert d'una sala de Madrid, una exposició municipal a València o una fira local peninsular) sense vinculació mallorquina ni rellevància nacional de primer ordre.
-4) NOVETATS CULTURALS I BUTLLETINS EDITORIALS ACCESSIBLES DES DE MALLORCA (SÍ QUE S'ACCEPTEN encara que l'editorial o plataforma sigui de fora):
-   - Publicació o llançament de LLIBRES i BUTLLETINS O SELECCIONS TEMÀTIQUES D'EDITORIALS (categoria `"literatura"`).
-   - Estrenes de cinema, documentals o sèries a PLATAFORMES DIGITALS o sales de Mallorca (`"cinema"`).
-   - Llançaments de DISCOS o senzills musicals en plataformes digitals (`"musica"`).
-   - Convocatòries, premis culturals o beques obertes a creadors de Mallorca (`"cultura"`).
+   - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats sense vinculació mallorquina ni rellevància nacional de primer ordre.
+4) NOVETATS CULTURALS I BUTLLETINS EDITORIALS ACCESSIBLES DES DE MALLORCA:
+   - Publicació o llançament de LLIBRES i BUTLLETINS O SELECCIONS TEMÀTIQUES D'EDITORIALS (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`), llançaments musicals (`"musica"`) o premis i beques culturals oberts a creadors de Mallorca (`"cultura"`).
 
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És una notícia embargada (`"es_embargada": true`).
+- Tracta de política partidista, peticions de dimissió entre partits polítics, successos, esports o economia sense relació cultural.
+- És una convocatòria logística o comercial per a paradistes, mercats, barres o estands comercials.
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
-- Tracta exclusivament de política partidista, successos, esports o economia sense relació cultural.
-- És un acte presencial menor fora de Mallorca SENSE vinculació amb Mallorca ni rellevància nacional/internacional de primer nivell, o és un esdeveniment ja passat.
-- No conté informació suficient de l'acte o notícia (per exemple, un correu buit on l'enllaç no s'ha pogut llegir).
-- Tracta del MATEIX acte, espectacle, llibre o nota de premsa que ja figura en aquest llistat d'UEP! Mallorca:
+- No conté informació llegible ni al text ni a cap imatge/PDF adjunt.
+- Tracta del MATEIX acte, comunicat, llibre o nota de premsa que ja figura en aquest llistat d'UEP! Mallorca:
 {entrades_wp_str}
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters. Ha d'identificar el fet noticiable principal amb noms o dades concretes, fugint absolutament del to institucional o d'agenda plana (exemple a evitar: "L'Ajuntament presenta el cicle de teatre") i sense clickbait.
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
-  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si l'acte se celebra fora de Mallorca (per exemple a Pamplona, Madrid o Milà) o no té agenda, deixa aquests tres camps buits `""`.
-
-Retorna EXCLUSIVAMENT un objecte JSON vàlid:
-{{
-  "es_embargada": false,
-  "es_noticia_cultural_mallorca": true,
-  "motiu_descart": "",
-  "categoria_slug": "cultura",
-  "titol": "Titular periodístic de màxim 60 caràcters",
-  "frase_clau": "Paraula o frase clau principal de 2 a 4 paraules",
-  "metadescripcio": "Meta descripció SEO de màxim 140 caràcters que inclogui la frase_clau",
-  "etiquetes": ["Cultura", "Mallorca", "Palma"],
-  "esdeveniment_data_iso": "",
-  "esdeveniment_hora_iso": "",
-  "esdeveniment_lloc": ""
-}}
+  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
 """
     contents = [material_base]
-    if correu["imatges"]:
-        contents.append(
-            types.Part.from_bytes(
-                data=correu["imatges"][0]["bytes"],
-                mime_type=correu["imatges"][0]["mime"]
-            )
-        )
-    for pdf_bytes in correu["pdfs_escanejats"]:
-        contents.append(
-            types.Part.from_bytes(
-                data=pdf_bytes,
-                mime_type="application/pdf"
-            )
-        )
+    _adjuntar_parts_multimodals(contents, correu)
 
     resp, _ = generar_amb_fallback(
         MODELS_CLASSIFICACIO,
         contents,
         types.GenerateContentConfig(
             system_instruction=prompt_fase1,
-            temperature=0.2,
-            max_output_tokens=2048,
+            temperature=0.15,
+            max_output_tokens=4096,
             response_mime_type="application/json",
+            response_schema=SCHEMA_FASE1,
         )
     )
-    txt = (resp.text or "").strip()
-    txt = re.sub(r"^```json\s*", "", txt, flags=re.IGNORECASE)
-    txt = re.sub(r"\s*```$", "", txt)
-    dades = json.loads(txt)
+    dades = _parsejar_json_segur(resp.text)
     if dades.get("es_embargada"):
         dades["es_noticia_cultural_mallorca"] = False
         if not dades.get("motiu_descart"):
@@ -1217,14 +1312,14 @@ def _fase2_redactar_article_periodistic(material_base, correu, metadades):
 
     prompt_redaccio = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
-Redacta una notícia periodística en català a partir del text, adjunt o enllaç proporcionat. Aprofita al màxim cada dada real del text original i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
+Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text que aparegui dins les imatges o cartells adjunts) i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
 
 REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
-- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original.
-- **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article. La llargada de la notícia ha de correspondre únicament a la quantitat de dades reals disponibles al text font (normalment entre 200 i 550 paraules).
+- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original (text o imatges adjuntes).
+- **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article. La llargada de la notícia ha de correspondre únicament a la quantitat de dades reals disponibles al material font (normalment entre 200 i 550 paraules).
 - **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
 - **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
-- **Fidelitat absoluta als detalls:** Si el text esmenta establiments concrets, carrers, repartiment d'actors o altres dates d'un cicle, han d'aparèixer TOTS amb exactitud.
+- **Fidelitat absoluta als detalls:** Si el text o la imatge adjunta esmenten establiments concrets, carrers, repartiment d'actors, entitats signants o dates d'un cicle, han d'aparèixer TOTS amb exactitud.
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
 - **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
@@ -1235,32 +1330,19 @@ TRACTAMENT I ESTIL PERIODÍSTIC:
 
 ESTRUCTURA HTML NETA:
 - Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr> i sense imatges ni peus de foto inserits).
-- **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4).
+- **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4). Si la notícia és curta (menys de 220 paraules), no posis cap subtítol `<h2>`.
 - **Llistes dins del cos:** Si la nota detalla diverses cites futures d'un cicle o programa, pots presentar-les amb una llista clara `<ul><li><strong>Data:</strong> descripció...</li></ul>`.
 - **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
 - **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals i dates rellevants).
 - **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
   * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
-  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, una gala de premis puntual, un concert únic, una sola funció teatral o una única presentació de llibre), ni tampoc si és una novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació de manera natural dins dels paràgrafs de la notícia.
-- **Enllaç al web del remitent / entitat:** Revisa `ENLLAÇOS I WEB DEL REMITENT`. Si hi consta un enllaç explícit del correu o un domini web corporatiu del remitent, integra **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">nom de l'entitat o recurs</a>`) ancorat sobre una paraula o nom real dins d'una frase informativa (per exemple: *«segons ha detallat l'<a href="...">Acadèmia de Cinema</a>»* o *«les inscripcions s'han obert al <a href="...">portal de l'Ajuntament d'Inca</a>»*). No creïs mai un paràgraf de tancament només per dir que la informació és al web. Si s'indica "Cap enllaç extern detectat.", no posis cap enllaç.
+  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, una gala de premis puntual, un concert únic, una sola funció teatral o una única presentació de llibre), ni tampoc si és un comunicat, novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació de manera natural dins dels paràgrafs de la notícia.
+- **Enllaç al web del remitent / entitat:** Revisa `ENLLAÇOS I WEB DEL REMITENT`. Si hi consta un enllaç explícit del correu o un domini web corporatiu del remitent, integra **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">nom de l'entitat o recurs</a>`) ancorat sobre una paraula o nom real dins d'una frase informativa. No creïs mai un paràgraf de tancament només per dir que la informació és al web. Si s'indica "Cap enllaç extern detectat.", no posis cap enllaç.
 
 Titular periodístic de referència: "{titol_ref}"
 """
     contents = [material_base]
-    if correu["imatges"]:
-        contents.append(
-            types.Part.from_bytes(
-                data=correu["imatges"][0]["bytes"],
-                mime_type=correu["imatges"][0]["mime"]
-            )
-        )
-    for pdf_bytes in correu["pdfs_escanejats"]:
-        contents.append(
-            types.Part.from_bytes(
-                data=pdf_bytes,
-                mime_type="application/pdf"
-            )
-        )
+    _adjuntar_parts_multimodals(contents, correu)
 
     resp, model_usat = generar_amb_fallback(
         MODELS_REDACCIO,
@@ -1291,8 +1373,9 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     material_base = _construir_material_base(correu)
     bloc_contingut_real = f"{correu['cos_text']} {correu['adjunts_text']} {correu['textos_web']}".strip()
     paraules_font = len(re.findall(r"\b\w+\b", bloc_contingut_real))
+    te_imatges_lectura = bool(correu.get("imatges_lectura") or correu.get("imatges"))
 
-    if paraules_font < 40 and not correu["pdfs_escanejats"] and not correu["imatges"]:
+    if paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
         return {
             "es_noticia_cultural_mallorca": False,
             "motiu_descart": f"Contingut insuficient ({paraules_font} paraules; possible enllaç sense text accessible)",
