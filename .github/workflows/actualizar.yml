@@ -30,7 +30,11 @@ jobs:
 
       - name: Guardar y subir hemeroteca_vectors.json
         run: |
+          - name: Guardar cambios en el repositorio
+        run: |
           git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action UEP"
-          git add hemeroteca_vectors.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Actualización automática de hemeroteca y taquilla" && git push)
+          git config --local user.name "GitHub Action"
+          git add *.json
+          git commit -m "Actualización automática de hemeroteca y taquilla" || exit 0
+          git pull --rebase origin main
+          git push origin main
