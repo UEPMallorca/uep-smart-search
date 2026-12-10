@@ -29,11 +29,11 @@ def _extraure_url_real(valor):
 # --- CONFIGURACIÓ ---
 ESTAT_PUBLICACIO = "publish"  # Canvia a "draft" si prefereixes revisar l'agenda abans de publicar
 DIES_FINESTRA_AGENDA = 7      # De dijous a dimecres següent (7 dies vista)
-MAX_FITXES_PER_TEATRE = 18
+MAX_FITXES_PER_TEATRE = 20
 MAX_MIDA_IMATGE_PX = 1200
 FITXER_HTML_MAILCHIMP = "agenda_teatre_mailchimp.html"
 
-SALES_TEATRE_MALLORCA = [
+SALES_TEATRE_DIRECTES = [
     {
         "nom": "Teatre Principal de Palma",
         "municipi": "Palma",
@@ -64,17 +64,17 @@ SALES_TEATRE_MALLORCA = [
     {
         "nom": "Auditòrium de Palma",
         "municipi": "Palma",
-        "url_llistat": "https://auditoriumpalma.com/es/espectaculos/",
-        "paraules_url": ["/espectaculos/", "/espectacles/"],
-        "ignorar_url": ["/page/", "/categoria/", "/tag/"],
+        "url_llistat": "https://auditoriumpalma.com/ca/",
+        "paraules_url": ["/espectacle", "/espectaculo", "/evento"],
+        "ignorar_url": ["/page/", "/categoria/", "/tag/", "cookies", "legal", "privacitat"],
         "dominis": ["auditoriumpalma.com", "www.auditoriumpalma.com"],
     },
     {
         "nom": "Trui Teatre",
         "municipi": "Palma",
         "url_llistat": "https://truiteatre.es/eventos/",
-        "paraules_url": ["/evento/", "/eventos/"],
-        "ignorar_url": ["/categoria/", "/page/"],
+        "paraules_url": ["/evento", "/espectaculo", "/obra", "/show"],
+        "ignorar_url": ["/categoria/", "/page/", "cookies", "legal", "privacidad", "carrito", "mi-cuenta"],
         "dominis": ["truiteatre.es", "www.truiteatre.es"],
     },
     {
@@ -84,30 +84,6 @@ SALES_TEATRE_MALLORCA = [
         "paraules_url": ["/espectacle", "/programacio", "/ca/"],
         "ignorar_url": ["/es/", "/en/", "galetes", "privacitat", "avis-legal", "zona-personal"],
         "dominis": ["www.teatredelmar.com", "teatredelmar.com", "teatredelmar.koobin.com"],
-    },
-    {
-        "nom": "Teatre Municipal Xesc Forteza",
-        "municipi": "Palma",
-        "url_llistat": "https://cultura.palma.es/-/teatre-municipal-xesc-forteza/ca/",
-        "paraules_url": ["/teatre-municipal-xesc-forteza", "/espectacle", "/agenda", "/content/"],
-        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
-        "dominis": ["cultura.palma.es"],
-    },
-    {
-        "nom": "Teatre Municipal Mar i Terra",
-        "municipi": "Palma",
-        "url_llistat": "https://cultura.palma.es/teatre-mar-i-terra",
-        "paraules_url": ["/teatre-mar-i-terra", "/maruja-alfaro", "/espectacle", "/agenda", "/content/"],
-        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
-        "dominis": ["cultura.palma.es"],
-    },
-    {
-        "nom": "Teatre Municipal Catalina Valls",
-        "municipi": "Palma",
-        "url_llistat": "https://cultura.palma.es/-/teatre-municipal-catalina-valls-passeig-mallorca-/ca/",
-        "paraules_url": ["/teatre-municipal-catalina-valls", "/espectacle", "/agenda", "/content/"],
-        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
-        "dominis": ["cultura.palma.es"],
     },
     {
         "nom": "Auditori d'Alcúdia",
@@ -126,10 +102,42 @@ SALES_TEATRE_MALLORCA = [
         "dominis": ["www.samaniga.es", "samaniga.es"],
     },
 ]
+
+# Sales complementàries per cercar via Google Search (inclou els teatres municipals de Palma que bloquegen IP)
+BLOCS_CERCA_TEATRE = [
+    (
+        "Teatres Municipals de Palma",
+        [
+            "Teatre Municipal Xesc Forteza (Palma)",
+            "Teatre Municipal Mar i Terra (Palma)",
+            "Teatre Municipal Catalina Valls (Palma)",
+        ],
+    ),
+    (
+        "Sales independents de Palma",
+        [
+            "Teatre Sans (Palma)",
+            "Sala La Fornal (Palma / Manacor)",
+            "CaixaForum Palma (arts escèniques i teatre familiar)",
+            "Es Gremi / Sala Assaig (arts escèniques Palma)",
+        ],
+    ),
+    (
+        "Teatres i auditoris de la Part Forana",
+        [
+            "Teatre d'Artà",
+            "Teatre de Lloseta",
+            "Auditori de Porreres",
+            "Teatre de Petra",
+            "Sa Societat de Calvià",
+            "Auditori de Peguera (Calvià)",
+        ],
+    ),
+]
 # --------------------
 
-MODELS_CLASSIFICACIO = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
+MODELS_CLASSIFICACIO = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-2.5-flash-lite"]
+MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-pro", "gemini-2.5-flash", "gemini-3.5-flash"]
 
 WP_BASE_URL = _extraure_url_real("https://uepmallorca.app/wp-json/wp/v2")
 WP_ALT_BASE_URL = _extraure_url_real("https://uepmallorca.app/index.php?rest_route=/wp/v2")
@@ -143,6 +151,43 @@ BROWSER_HEADERS = {
 }
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+SCHEMA_FUNCIONS = types.Schema(
+    type=types.Type.OBJECT,
+    properties={
+        "funcions": types.Schema(
+            type=types.Type.ARRAY,
+            items=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "data_iso": types.Schema(type=types.Type.STRING),
+                    "dia_formatat": types.Schema(type=types.Type.STRING),
+                    "hora": types.Schema(type=types.Type.STRING),
+                    "titol_obra": types.Schema(type=types.Type.STRING),
+                    "companyia_o_autoria": types.Schema(type=types.Type.STRING),
+                    "sala": types.Schema(type=types.Type.STRING),
+                    "municipi": types.Schema(type=types.Type.STRING),
+                    "preu": types.Schema(type=types.Type.STRING),
+                    "sinopsi_detallada": types.Schema(type=types.Type.STRING),
+                    "url_oficial": types.Schema(type=types.Type.STRING),
+                },
+                required=[
+                    "data_iso",
+                    "dia_formatat",
+                    "hora",
+                    "titol_obra",
+                    "companyia_o_autoria",
+                    "sala",
+                    "municipi",
+                    "preu",
+                    "sinopsi_detallada",
+                    "url_oficial",
+                ],
+            ),
+        )
+    },
+    required=["funcions"],
+)
 
 DIES_SETMANA_CA = [
     "Dilluns", "Dimarts", "Dimecres", "Dijous", "Divendres", "Dissabte", "Diumenge"
@@ -284,6 +329,19 @@ def generar_amb_fallback(models, contents, config):
     raise ultim_error or RuntimeError("Cap model Gemini disponible.")
 
 
+def _parsejar_json_segur(text_resposta):
+    txt = (text_resposta or "").strip()
+    txt = re.sub(r"^```json\s*", "", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\s*```$", "", txt)
+    try:
+        return json.loads(txt)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", txt, flags=re.DOTALL)
+        if m:
+            return json.loads(m.group(0))
+        return {"funcions": []}
+
+
 def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
     w, h = img_rgb.size
     escala_fons = max(ample_obj / float(w), alt_obj / float(h))
@@ -315,7 +373,7 @@ def validar_imatge(dades_bytes, nom_ref=""):
             return None
 
         thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
-        if thumb_colors is not None and len(thumb_colors) < 18:
+        if thumb_colors is not None and len(thumb_colors) < 15:
             return None
 
         if img.mode in ("RGBA", "LA", "P"):
@@ -386,7 +444,7 @@ def extreure_sala_teatre(sala_cfg, avui_date, limit_date):
 
         text_llistat = "\n".join(
             l.strip() for l in soup.get_text("\n", strip=True).splitlines() if len(l.strip()) > 2
-        )[:7000]
+        )[:8000]
 
         enllacos = []
         for a in soup.find_all("a", href=True):
@@ -446,7 +504,7 @@ def extreure_sala_teatre(sala_cfg, avui_date, limit_date):
                     img_candidates.append(meta_img)
 
                 imatge_ok = None
-                for u_img in list(dict.fromkeys(img_candidates))[:4]:
+                for u_img in list(dict.fromkeys(img_candidates))[:3]:
                     try:
                         ri = peticio_http(u_img, extra_headers={"Referer": url_fitxa}, timeout=12)
                         if ri.status_code == 200:
@@ -457,18 +515,18 @@ def extreure_sala_teatre(sala_cfg, avui_date, limit_date):
                         pass
 
                 linies = [l.strip() for l in bloc.get_text("\n", strip=True).splitlines() if len(l.strip()) > 2]
-                text_net = "\n".join(linies)[:4500]
+                text_net = "\n".join(linies)[:3800]
                 if len(text_net) >= 80:
                     fitxes.append({
                         "url": url_fitxa,
                         "text": text_net,
                         "imatge": imatge_ok,
                     })
-                time.sleep(0.35)
+                time.sleep(0.3)
             except Exception:
                 pass
 
-        if not fitxes and len(text_llistat) > 200:
+        if len(fitxes) < 2 and len(text_llistat) > 200:
             fitxes.append({
                 "url": url_base,
                 "text": text_llistat,
@@ -481,177 +539,259 @@ def extreure_sala_teatre(sala_cfg, avui_date, limit_date):
         return sala_cfg, []
 
 
-def obtenir_noticies_teatre_wp():
+def obtenir_noticies_i_taquilla_uep():
     """
-    Recull les entrades de la categoria 'teatre' publicades a UEP! Mallorca els darrers 10 dies
-    per complementar la cartellera amb sales alternatives o funcions enviades per nota de premsa.
+    Recull les entrades recents de WordPress (categories 'teatre' i 'cultura')
+    i els esdeveniments de taquilla de 'hemeroteca_vectors.json'.
     """
-    items_wp = []
-    try:
-        rc = peticio_wp("GET", "/categories", params={"slug": "teatre"}, timeout=15)
-        if rc is None or rc.status_code != 200 or not rc.json():
-            return items_wp
-        cat_id = rc.json()[0]["id"]
-        des_de_iso = (datetime.now() - timedelta(days=10)).strftime("%Y-%m-%dT00:00:00")
-        rp = peticio_wp(
-            "GET",
-            "/posts",
-            params={"categories": cat_id, "after": des_de_iso, "per_page": 25, "status": "publish"},
-            timeout=20,
-        )
-        if rp is not None and rp.status_code == 200:
-            for p in rp.json():
-                titol = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
-                cos = BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text("\n", strip=True)
-                link = p.get("link", "")
-                if titol and cos:
-                    items_wp.append({
-                        "titol": titol,
-                        "url": link,
-                        "text": cos[:3000],
-                    })
-    except Exception as e:
-        print(f"Avís consultant entrades de teatre a WP: {e}")
-    return items_wp
+    items = []
+    urls_vistes = set()
+
+    for slug in ("teatre", "cultura"):
+        try:
+            rc = peticio_wp("GET", "/categories", params={"slug": slug}, timeout=15)
+            if rc is None or rc.status_code != 200 or not rc.json():
+                continue
+            cat_id = rc.json()[0]["id"]
+            des_de_iso = (datetime.now() - timedelta(days=12)).strftime("%Y-%m-%dT00:00:00")
+            rp = peticio_wp(
+                "GET",
+                "/posts",
+                params={"categories": cat_id, "after": des_de_iso, "per_page": 30, "status": "publish"},
+                timeout=20,
+            )
+            if rp is not None and rp.status_code == 200:
+                for p in rp.json():
+                    link = (p.get("link") or "").rstrip("/")
+                    if link in urls_vistes:
+                        continue
+                    titol = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
+                    cos = BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text("\n", strip=True)
+                    if titol and cos:
+                        urls_vistes.add(link)
+                        items.append({
+                            "origen": f"UEP! Mallorca ({slug})",
+                            "titol": titol,
+                            "url": p.get("link", ""),
+                            "text": cos[:2800],
+                        })
+        except Exception as e:
+            print(f"Avís consultant categoria '{slug}' a WP: {e}")
+
+    if os.path.exists("hemeroteca_vectors.json"):
+        try:
+            with open("hemeroteca_vectors.json", "r", encoding="utf-8") as f:
+                dades_hem = json.load(f)
+            for ev in dades_hem:
+                if ev.get("tipus") != "entrada":
+                    continue
+                link = (ev.get("enllac") or "").rstrip("/")
+                if link in urls_vistes:
+                    continue
+                urls_vistes.add(link)
+                items.append({
+                    "origen": "Taquilla UEP! (entradas.uepmallorca.app)",
+                    "titol": ev.get("titol", ""),
+                    "url": ev.get("enllac", ""),
+                    "text": f"{ev.get('titol', '')}\n{ev.get('resum', '')}"[:2200],
+                })
+        except Exception as e:
+            print(f"Avís llegint hemeroteca_vectors.json: {e}")
+
+    return items
 
 
-def generar_agenda_teatral_amb_gemini(resultats_sales, entrades_teatre_wp):
-    avui = datetime.now()
-    limit_dt = avui + timedelta(days=DIES_FINESTRA_AGENDA)
-    avui_iso = avui.strftime("%Y-%m-%d")
-    limit_iso = limit_dt.strftime("%Y-%m-%d")
-    rang_titol = f"del {avui.day} {MESOS_CA[avui.month - 1]} al {limit_dt.day} {MESOS_CA[limit_dt.month - 1]}"
+def _extreure_funcions_de_bloc(etiqueta_font, text_material, avui_iso, limit_iso):
+    prompt = f"""
+AVUI ÉS: **{avui_iso}** (any actual: **{avui_iso[:4]}**).
+FINESTRA EXACTA DE LA CARTELLERA: del **{avui_iso}** al **{limit_iso}** (tots dos dies inclosos).
 
-    blocs_material = []
-    imatges_pool = []
+Analitza aquest bloc de programació de **{etiqueta_font}** i extreu TOTES les funcions d'**ARTS ESCÈNIQUES** confirmades dins dels 7 dies (**{avui_iso}** a **{limit_iso}**):
+- **DISCIPLINES INCLOSES:** Teatre de text, dramatúrgia, comèdia, dansa, arts del moviment, circ escènic, teatre familiar/infantil, musical teatral, òpera/sarsuela i monòlegs d'humor escènic.
+- **DESCARTA ÚNICAMENT:** Concerts de música pop/rock/tributs sense dramatúrgia teatral, gales esportives, conferències no escèniques o funcions fora de la finestra **{avui_iso} a {limit_iso}** (com funcions de gener/febrer de 2027).
+- **INTERPRETACIÓ DE DATES:** Si una fitxa indica el dia i el mes sense l'any (per exemple *"12 de desembre"*, *"dissabte 12"* o *"13 des."*), assumeix l'any **{avui_iso[:4]}**. Si un espectacle té diverses funcions dins la setmana (per exemple divendres 11 i dissabte 12), crea una entrada per a cada dia de funció.
+- Escriu SEMPRE `"Palma"` (mai `"Palma de Mallorca"`).
+- Redacta `"sinopsi_detallada"` amb 3 o 4 frases informatives i directes (argument, intèrprets/direcció, context) sense adjectius buits.
 
-    for sala_cfg, fitxes in resultats_sales:
-        if not fitxes:
-            continue
-        bloc_sala = [f"### SALA: {sala_cfg['nom']} ({sala_cfg['municipi']}) | WEB: {sala_cfg['url_llistat']}"]
-        for idx, f in enumerate(fitxes, start=1):
-            bloc_sala.append(f"[FITXA {idx}] URL: {f['url']}\n{f['text'][:3200]}")
-            if f.get("imatge"):
-                imatges_pool.append(f["imatge"])
-        blocs_material.append("\n\n".join(bloc_sala))
-
-    if entrades_teatre_wp:
-        bloc_wp = ["### NOTÍCIES DE TEATRE JA PUBLICADES A UEP! MALLORCA (PER COMPLEMENTAR SALES INDEPENDENTS O MUNICIPAL)"]
-        for w in entrades_teatre_wp:
-            bloc_wp.append(f"- {w['titol']} ({w['url']}): {w['text'][:1500]}")
-        blocs_material.append("\n".join(bloc_wp))
-
-    material_total = "\n\n========================================\n\n".join(blocs_material)
-
-    # Fase 1: Extracció estructurada i filtratge estricte per data (7 dies) i disciplina escènica
-    prompt_f1 = f"""
-AVUI ÉS: **{avui_iso}** ({formatar_data_catala(avui)}).
-FINESTRA EXACTA DE L'AGENDA TEATRAL: del **{avui_iso}** al **{limit_iso}** (incloent tots dos dies).
-
-Analitza tota la informació recollida dels teatres i auditoris de Mallorca i extreu EXCLUSIVAMENT els espectacles d'**ARTS ESCÈNIQUES** amb funció programada dins la finestra **{avui_iso} a {limit_iso}**:
-- **DISCIPLINES ACCEPTADES:** Teatre de text, dramatúrgia contemporània, comèdia teatral, dansa, arts del moviment, circ escènic, teatre familiar/infantil, musical teatral i monòlegs d'humor escènic.
-- **DESCARTA ESTRICTAMENT:**
-  * Concerts de música pop, rock, tributs musicals o recitals simfònics sense dramatúrgia teatral.
-  * Gales esportives, actes institucionals, tallers tancats o exposicions.
-  * Qualsevol funció anterior a **{avui_iso}** o posterior a **{limit_iso}** (per exemple, funcions de finals de desembre o de 2027).
-  * Duplicats del mateix espectacle i sessió (si surt tant al web del teatre com a les notícies de WP, queda't amb la fitxa oficial del teatre).
-
-Per a cada funció vàlida dins la finestra **{avui_iso} a {limit_iso}**, retorna un objecte dins l'array `"funcions"` ordenat cronològicament per `"data_iso"` i `"hora"`:
-- `"data_iso"`: Format exacte `"YYYY-MM-DD"`.
-- `"dia_formatat"`: Ex. `"Dijous, 10 de desembre"`.
-- `"hora"`: Ex. `"20.00 h"` (si hi ha doble sessió el mateix dia, indica ambdues: `"18.00 h i 20.30 h"`).
-- `"titol_obra"`: Títol original de l'espectacle.
-- `"companyia_o_autoria"`: Companyia, autoria o direcció (només si consta al text; si no, `""`).
-- `"sala"`: Nom del teatre o auditori.
-- `"municipi"`: Municipi de Mallorca (escriu SEMPRE `"Palma"`, mai `"Palma de Mallorca"`).
-- `"categoria_escenica"`: `"Teatre"`, `"Dansa"`, `"Teatre familiar"`, `"Musical"` o `"Humor"`.
-- `"sinopsi_curta"`: Resum periodístic objectiu i directe d'1 o 2 frases (màxim 240 caràcters) amb els fets reals de l'obra. Zero adjectius promocionals.
-- `"url_oficial"`: Enllaç directe a la fitxa de l'espectacle o del teatre.
-
-Retorna EXCLUSIVAMENT un JSON vàlid:
-{{
-  "total_funcions": 0,
-  "funcions": [
-    {{
-      "data_iso": "2026-12-11",
-      "dia_formatat": "Divendres, 11 de desembre",
-      "hora": "20.00 h",
-      "titol_obra": "...",
-      "companyia_o_autoria": "...",
-      "sala": "...",
-      "municipi": "Palma",
-      "categoria_escenica": "Teatre",
-      "sinopsi_curta": "...",
-      "url_oficial": "https://..."
-    }}
-  ]
-}}
+Retorna EXCLUSIVAMENT JSON vàlid ajustat a l'esquema.
 """
-    resp1, _ = generar_amb_fallback(
+    resp, _ = generar_amb_fallback(
         MODELS_CLASSIFICACIO,
-        [material_total[:45000]],
+        [text_material[:38000]],
         types.GenerateContentConfig(
-            system_instruction=prompt_f1,
+            system_instruction=prompt,
             temperature=0.1,
             max_output_tokens=8192,
             response_mime_type="application/json",
+            response_schema=SCHEMA_FUNCIONS,
         )
     )
-    dades_agenda = json.loads(re.sub(r"^```json\s*|\s*```$", "", (resp1.text or "").strip(), flags=re.IGNORECASE))
-    funcions = dades_agenda.get("funcions") or []
+    dades = _parsejar_json_segur(resp.text)
+    return dades.get("funcions") or []
 
-    # Validació extra de dates en Python per seguretat
-    funcions_valides = []
-    for f in funcions:
+
+def _cercar_funcions_google_bloc(nom_bloc, sales_llista, avui_dt, limit_dt):
+    avui_iso = avui_dt.strftime("%Y-%m-%d")
+    limit_iso = limit_dt.strftime("%Y-%m-%d")
+    dies_llista = ", ".join(formatar_data_catala(avui_dt + timedelta(days=i)) for i in range(DIES_FINESTRA_AGENDA + 1))
+    sales_str = ", ".join(sales_llista)
+
+    prompt_cerca = f"""
+AVUI ÉS {avui_iso}.
+Cerca a Google la programació oficial de TEATRE, DANSA, CIRC I ARTS ESCÈNIQUES confirmada a Mallorca entre el **{avui_iso}** i el **{limit_iso}** ({dies_llista}) en aquests espais:
+{sales_str}
+
+REGLES:
+- Només funcions confirmades dins aquests dies exactes ({avui_iso} a {limit_iso}). Descarta actes passats o de 2027.
+- Només arts escèniques (teatre, dansa, circ, espectacles familiars, monòlegs). Descarta concerts de música.
+- PROHIBIT citar o enllaçar portals agregadors o diaris (mai youthing.es, diariodemallorca, ultimahora, etc.); indica només la web oficial del teatre o deixa `url_oficial` buit `""`.
+- Escriu sempre "Palma" (mai "Palma de Mallorca").
+
+Per a cada funció trobada, retorna un objecte dins `"funcions"` en format JSON amb:
+`data_iso` ("YYYY-MM-DD"), `dia_formatat`, `hora`, `titol_obra`, `companyia_o_autoria`, `sala`, `municipi`, `preu`, `sinopsi_detallada` (3 frases), `url_oficial`.
+"""
+    try:
+        resp, _ = generar_amb_fallback(
+            MODELS_CLASSIFICACIO,
+            [prompt_cerca],
+            types.GenerateContentConfig(
+                tools=[{"google_search": {}}],
+                temperature=0.15,
+                max_output_tokens=4096,
+            )
+        )
+        dades = _parsejar_json_segur(resp.text)
+        return dades.get("funcions") or []
+    except Exception as e:
+        print(f"  Avís cerca Google [{nom_bloc}]: {str(e)[:70]}")
+        return []
+
+
+def generar_agenda_teatral_completa(resultats_sales, items_uep, avui_dt, limit_dt):
+    avui_iso = avui_dt.strftime("%Y-%m-%d")
+    limit_iso = limit_dt.strftime("%Y-%m-%d")
+    rang_titol = f"del {avui_dt.day} {MESOS_CA[avui_dt.month - 1]} al {limit_dt.day} {MESOS_CA[limit_dt.month - 1]}"
+
+    totes_funcions_brutes = []
+    imatges_pool = []
+
+    # 1. Extreure funcions sala per sala sense truncar cap text
+    for sala_cfg, fitxes in resultats_sales:
+        if not fitxes:
+            continue
+        blocs_sala = [f"SALA: {sala_cfg['nom']} ({sala_cfg['municipi']}) | WEB OFICIAL: {sala_cfg['url_llistat']}"]
+        for idx, f in enumerate(fitxes, start=1):
+            blocs_sala.append(f"--- FITXA {idx} (URL: {f['url']}) ---\n{f['text']}")
+            if f.get("imatge"):
+                imatges_pool.append(f["imatge"])
+
+        funcions_sala = _extreure_funcions_de_bloc(
+            sala_cfg["nom"],
+            "\n\n".join(blocs_sala),
+            avui_iso,
+            limit_iso,
+        )
+        print(f"  -> {sala_cfg['nom']}: {len(funcions_sala)} funció(ns) confirmada(es) aquesta setmana")
+        totes_funcions_brutes.extend(funcions_sala)
+        time.sleep(1)
+
+    # 2. Extreure funcions de les entrades recents de WordPress i Taquilla UEP!
+    if items_uep:
+        blocs_uep = []
+        for idx, it in enumerate(items_uep, start=1):
+            blocs_uep.append(f"--- ELEMENT UEP {idx} [{it['origen']}] (URL: {it['url']}) ---\n{it['text']}")
+        funcions_uep = _extreure_funcions_de_bloc(
+            "UEP! Mallorca (Notícies i Taquilla)",
+            "\n\n".join(blocs_uep),
+            avui_iso,
+            limit_iso,
+        )
+        print(f"  -> UEP! Mallorca (WP + Taquilla): {len(funcions_uep)} funció(ns) confirmada(es)")
+        totes_funcions_brutes.extend(funcions_uep)
+
+    # 3. Complementar amb cerca Google per a teatres municipals de Palma i sales independents/Part Forana
+    for nom_bloc, sales_llista in BLOCS_CERCA_TEATRE:
+        funcions_g = _cercar_funcions_google_bloc(nom_bloc, sales_llista, avui_dt, limit_dt)
+        print(f"  -> Cerca [{nom_bloc}]: {len(funcions_g)} funció(ns) confirmada(es)")
+        totes_funcions_brutes.extend(funcions_g)
+        time.sleep(1.5)
+
+    # 4. Filtrar per data exacta i eliminar duplicats (mateix dia + mateixa obra normalitzada)
+    funcions_uniques = []
+    claus_vistes = set()
+
+    # Prioritzar els elements que tenen enllaç d'uepmallorca.app o fitxa oficial del teatre
+    totes_funcions_brutes.sort(
+        key=lambda x: (
+            "uepmallorca.app" in (x.get("url_oficial") or ""),
+            bool((x.get("url_oficial") or "").strip()),
+            len(x.get("sinopsi_detallada") or ""),
+        ),
+        reverse=True,
+    )
+
+    for f in totes_funcions_brutes:
         d_iso = (f.get("data_iso") or "").strip()
-        if re.match(r"^\d{4}-\d{2}-\d{2}$", d_iso):
-            if avui_iso <= d_iso <= limit_iso:
-                funcions_valides.append(f)
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", d_iso):
+            continue
+        if not (avui_iso <= d_iso <= limit_iso):
+            continue
 
-    if not funcions_valides:
+        titol_norm = re.sub(r"[^a-z0-9]+", "", _norm_ascii(f.get("titol_obra", "")))[:28]
+        if not titol_norm:
+            continue
+        clau = f"{d_iso}_{titol_norm}"
+        if clau in claus_vistes:
+            continue
+        claus_vistes.add(clau)
+
+        f["municipi"] = normalitzar_toponim_palma(f.get("municipi") or "")
+        f["sala"] = normalitzar_toponim_palma(f.get("sala") or "")
+        funcions_uniques.append(f)
+
+    if not funcions_uniques:
         print("No s'han trobat funcions teatrals dins els pròxims 7 dies.")
         return None, None
 
-    funcions_valides.sort(key=lambda x: (x.get("data_iso", ""), x.get("hora", "")))
-    print(f"Total de funcions teatrals confirmades per a l'agenda ({avui_iso} a {limit_iso}): {len(funcions_valides)}")
+    funcions_uniques.sort(key=lambda x: (x.get("data_iso", ""), x.get("hora", "")))
+    print(f"\nTotal de funcions teatrals úniques confirmades ({avui_iso} a {limit_iso}): {len(funcions_uniques)}")
 
-    # Fase 2: Redacció periodística en HTML net agrupada per dies
-    prompt_f2 = f"""
-Actua com a cap de la secció d'arts escèniques del diari digital UEP! Mallorca.
-Redacta la **Cartellera Teatral de la Setmana** ({rang_titol}) a partir EXCLUSIVAMENT del JSON de funcions verificades proporcionat.
+    # 5. Redacció periodística extensa i ben estructurada en HTML net
+    prompt_redaccio = f"""
+Actua com una periodista cultural experimentada del diari digital UEP! Mallorca.
+Redacta la **Cartellera Teatral de la Setmana a Mallorca** ({rang_titol}) a partir EXCLUSIVAMENT de les **{len(funcions_uniques)} funcions verificades** proporcionades en JSON.
 
 ESTRUCTURA I ESTIL OBLIGATORIS:
-- **Primer paràgraf (lead):** Presenta directament en 2 o 3 línies el repàs setmanal de les arts escèniques a Mallorca ({rang_titol}), destacant alguns dels títols, sales i municipis protagonistes de la setmana. Inclou-hi la frase clau `"cartellera teatral a Mallorca"`.
+- **Primer paràgraf (lead):** Presenta directament en 3 línies el panorama escènic de la setmana a Mallorca ({rang_titol}), esmentant alguns dels espectacles, sales i municipis destacats. Integra-hi de manera natural la frase clau `"cartellera teatral a Mallorca"`.
 - **Agrupació cronològica per dia (`<h2>`):** Crea un subtítol `<h2>` per a cada dia que tengui funcions (per exemple: `<h2>Dijous, 10 de desembre</h2>`, `<h2>Divendres, 11 de desembre</h2>`, etc.). No utilitzis H1, H3 ni H4.
-- **Format de cada espectacle dins el seu dia:** Presenta cada funció amb un bloc `<ul><li>...</li></ul>` o paràgraf ben estructurat que contingui:
-  * **Títol de l'obra** en negreta (`<strong>`), companyia/autoria (si hi és), **sala i municipi** (escriu SEMPRE **"Palma"**, mai "Palma de Mallorca") i **hora exacta**.
-  * La sinopsi directa en to periodístic (sense tòpics promocionals).
-  * Un enllaç HTML net al final ancorat sobre el nom de la sala o de l'espectacle (`<a href="URL" target="_blank" rel="noopener noreferrer">Fitxa i entrades al Teatre Principal</a>`).
-- **Tancament net:** Acaba amb l'última funció de l'últim dia. PROHIBIT posar frases formulàries de tancament del tipus *"Tota la informació es pot consultar..."*.
-- Retorna **ÚNICAMENT el codi HTML net** (`<p>`, `<h2>`, `<ul>`, `<li>`, `<strong>`, `<a>`), sense ```html ni imatges inserides.
+- **Desenvolupament periodístic per espectacle:** Dins de cada dia, dedica un paràgraf ben escrit i complet (3 o 4 frases) a cada funció, incloent:
+  * **Títol de l'obra** en negreta (`<strong>`), companyia/autoria/direcció, **sala i municipi** (escriu SEMPRE **"Palma"**, mai "Palma de Mallorca"), **hora exacta** i preu si consta.
+  * Argument, temàtica i context de l'espectacle a partir de les dades reals del JSON (sense adjectius buits ni tòpics promocionals).
+  * Si `url_oficial` no és buida (i no és un diari ni youthing.es), integra un enllaç HTML net ancorat sobre el nom de l'obra o de la sala (`<a href="URL" target="_blank" rel="noopener noreferrer">...</a>`).
+- **Tancament net:** Acaba amb l'última funció de l'últim dia. PROHIBIT posar frases formulàries de tancament com *"Tota la informació institucional es troba accessible..."*.
+- Retorna **ÚNICAMENT el codi HTML net** (`<p>`, `<h2>`, `<strong>`, `<a>`), sense ```html ni imatges inserides.
 """
-    resp2, model_usat = generar_amb_fallback(
+    resp_red, model_usat = generar_amb_fallback(
         MODELS_REDACCIO,
-        [json.dumps(funcions_valides, ensure_ascii=False, indent=2)],
+        [json.dumps(funcions_uniques, ensure_ascii=False, indent=2)],
         types.GenerateContentConfig(
-            system_instruction=prompt_f2,
-            temperature=0.2,
-            max_output_tokens=8192,
+            system_instruction=prompt_redaccio,
+            temperature=0.25,
+            max_output_tokens=12288,
         )
     )
-    html_agenda = normalitzar_toponim_palma((resp2.text or "").strip())
+    html_agenda = normalitzar_toponim_palma((resp_red.text or "").strip())
     html_agenda = re.sub(r"^```html\s*|\s*```$", "", html_agenda, flags=re.IGNORECASE).strip()
 
-    # Seleccionar la millor imatge horitzontal entre les fitxes recollides
     imatges_pool.sort(key=lambda x: (x["nativa_horitzontal"], x["area_orig"]), reverse=True)
     millor_imatge = imatges_pool[0] if imatges_pool else None
 
-    titol_entrada = normalitzar_toponim_palma(f"Agenda teatral a Mallorca: {rang_titol}")
+    titol_entrada = normalitzar_toponim_palma(f"Cartellera teatral a Mallorca: {rang_titol}")
     if len(titol_entrada) > 68:
-        titol_entrada = f"Cartellera teatral a Mallorca ({avui.day}/{avui.month:02d} - {limit_dt.day}/{limit_dt.month:02d})"
+        titol_entrada = f"Cartellera teatral a Mallorca ({avui_dt.day}/{avui_dt.month:02d} - {limit_dt.day}/{limit_dt.month:02d})"
 
     metadesc = normalitzar_toponim_palma(
-        f"Consulta la cartellera teatral a Mallorca {rang_titol}: funcions, horaris i sales a Palma, Inca, Manacor i part forana."
+        f"Consulta la cartellera teatral a Mallorca {rang_titol}: obres, dansa, horaris i sales a Palma, Inca, Manacor i part forana."
     )[:140]
 
     article = {
@@ -659,8 +799,8 @@ ESTRUCTURA I ESTIL OBLIGATORIS:
         "contingut_html": html_agenda,
         "frase_clau": "cartellera teatral a Mallorca",
         "metadescripcio": metadesc,
-        "etiquetes": ["Teatre", "Agenda teatral", "Arts escèniques", "Mallorca", "Palma"],
-        "total_funcions": len(funcions_valides),
+        "etiquetes": ["Teatre", "Cartellera teatral", "Arts escèniques", "Mallorca", "Palma"],
+        "total_funcions": len(funcions_uniques),
         "model_usat": model_usat,
     }
     return article, millor_imatge
@@ -758,29 +898,31 @@ def publicar_agenda_wordpress(article, imatge):
 
 
 def executar_generador_agenda_teatre():
-    avui_date = datetime.now().date()
-    limit_date = avui_date + timedelta(days=DIES_FINESTRA_AGENDA)
-    print(f"Generant agenda teatral de Mallorca ({avui_date} a {limit_date}) en {len(SALES_TEATRE_MALLORCA)} sales...")
+    avui_dt = datetime.now()
+    limit_dt = avui_dt + timedelta(days=DIES_FINESTRA_AGENDA)
+    avui_date = avui_dt.date()
+    limit_date = limit_dt.date()
+
+    print(f"Generant agenda teatral de Mallorca ({avui_date} a {limit_date}) en {len(SALES_TEATRE_DIRECTES)} sales directes + cerca complementària...")
 
     resultats_sales = []
     with ThreadPoolExecutor(max_workers=4) as executor:
-        futurs = {executor.submit(extreure_sala_teatre, s, avui_date, limit_date): s for s in SALES_TEATRE_MALLORCA}
+        futurs = {executor.submit(extreure_sala_teatre, s, avui_date, limit_date): s for s in SALES_TEATRE_DIRECTES}
         for futur in as_completed(futurs):
             sala_cfg, fitxes = futur.result()
             print(f"  {sala_cfg['nom']}: {len(fitxes)} fitxa(es) explorada(es)")
             resultats_sales.append((sala_cfg, fitxes))
 
-    ordre_sales = {s["nom"]: i for i, s in enumerate(SALES_TEATRE_MALLORCA)}
+    ordre_sales = {s["nom"]: i for i, s in enumerate(SALES_TEATRE_DIRECTES)}
     resultats_sales.sort(key=lambda x: ordre_sales.get(x[0]["nom"], 99))
 
-    entrades_wp = obtenir_noticies_teatre_wp()
-    print(f"Entrades recents de teatre a WordPress per complementar: {len(entrades_wp)}")
+    items_uep = obtenir_noticies_i_taquilla_uep()
+    print(f"Elements de teatre i cultura a UEP! Mallorca (WP + Taquilla): {len(items_uep)}")
 
-    article, imatge = generar_agenda_teatral_amb_gemini(resultats_sales, entrades_wp)
+    article, imatge = generar_agenda_teatral_completa(resultats_sales, items_uep, avui_dt, limit_dt)
     if not article:
         return
 
-    # Desar còpia HTML neta per enganxar directament al butlletí de Mailchimp
     with open(FITXER_HTML_MAILCHIMP, "w", encoding="utf-8") as f:
         f.write(f"<h1>{article['titol']}</h1>\n{article['contingut_html']}\n")
     print(f"Còpia HTML per a Mailchimp desada a '{FITXER_HTML_MAILCHIMP}'.")
