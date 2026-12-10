@@ -3,6 +3,9 @@ import re
 import io
 import json
 import time
+import shutil
+import subprocess
+import tempfile
 import html as html_lib
 import hashlib
 import zipfile
@@ -68,7 +71,7 @@ AUTORS_CRONIQUES = [
 # --------------------
 
 MODELS_CLASSIFICACIO = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
+MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-3.5-pro", "gemini-3.5-flash-lite"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
@@ -143,7 +146,8 @@ DOMINIS_ENLLAC_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
     "youtu.be", "tiktok.com", "linkedin.com", "whatsapp.com", "t.me",
     "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com",
-    "images.acblnk.com", "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com"
+    "images.acblnk.com", "viewstripo.email", "stripo.email",
+    "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com"
 )
 
 DOMINIS_CORREU_GENERIC = (
@@ -178,7 +182,8 @@ PARAULES_IMATGE_IGNORAR = (
     "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
     "footer", "header", "capcalera", "cabecera", "pie", "peu", "escudo", "escut",
     "banner", "franja", "separador", "divider", "bullet", "fletxa", "flecha", "arrow",
-    "marca-consell", "placeholder", "default", "avatar", "spinner", "loading", "qr"
+    "marca-consell", "placeholder", "default", "avatar", "spinner", "loading", "qr",
+    "viewstripo.email", "stripo.email", "hero-poster", "home_feature"
 )
 
 PARAMETRES_RASTREIG = {
@@ -573,11 +578,6 @@ def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
 
 
 def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False):
-    """
-    - mode_lectura=True: accepta comunicats amb text sobre fons llis, cartells molt verticals
-      i conserva la resolució original sense franges laterals perquè Gemini llegeixi tot el text.
-    - mode_lectura=False: prepara una imatge apta per a portada destacada de WordPress.
-    """
     mida_min_bytes = 4 * 1024 if mode_lectura else 7 * 1024
     if not dades_bytes or len(dades_bytes) < mida_min_bytes:
         return None
@@ -676,6 +676,87 @@ def _descarregar_imatge_url(url, referer="", mode_lectura=False):
     except Exception:
         pass
     return None
+
+
+def extreure_text_pla_bytes(dades_bytes, charset_hint=None):
+    codificacions = []
+    if charset_hint:
+        codificacions.append(charset_hint)
+    codificacions.extend(["utf-8-sig", "utf-8", "cp1252", "iso-8859-15", "latin-1"])
+
+    for enc in dict.fromkeys(codificacions):
+        try:
+            text = dades_bytes.decode(enc)
+            if "\x00" not in text:
+                return text.strip()
+        except Exception:
+            continue
+    return dades_bytes.decode("utf-8", errors="replace").replace("\x00", "").strip()
+
+
+def extreure_rtf(dades_bytes):
+    try:
+        raw = dades_bytes.decode("cp1252", errors="replace")
+        raw = re.sub(r"\{\\(?:fonttbl|colortbl|stylesheet|info|pict|header|footer|footnote|\*\\[a-z]+)[^{}]*(?:\{[^{}]*\}[^{}]*)*\}", " ", raw, flags=re.IGNORECASE)
+        raw = raw.replace("\\par", "\n").replace("\\line", "\n").replace("\\tab", "\t")
+        raw = raw.replace("\\~", " ").replace("\\-", "").replace("\\_", "-")
+
+        def _hex_to_char(match):
+            try:
+                return bytes.fromhex(match.group(1)).decode("cp1252", errors="replace")
+            except Exception:
+                return ""
+
+        raw = re.sub(r"\\'([0-9a-fA-F]{2})", _hex_to_char, raw)
+        raw = re.sub(r"\\u(-?\d+)\??", lambda m: chr(int(m.group(1)) % 65536), raw)
+        raw = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", raw)
+        raw = raw.replace("{", "").replace("}", "")
+        linies = [l.strip() for l in raw.splitlines() if l.strip()]
+        return "\n".join(linies)
+    except Exception as e:
+        print(f"Avís llegint RTF: {e}")
+        return ""
+
+
+def extreure_doc_binari(dades_bytes):
+    cap = dades_bytes.lstrip()[:16]
+    if cap.startswith(b"{\\rtf"):
+        return extreure_rtf(dades_bytes), []
+    if cap.startswith(b"PK"):
+        return extreure_docx_i_imatges(dades_bytes)
+
+    if shutil.which("antiword"):
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".doc", delete=True) as tmp:
+                tmp.write(dades_bytes)
+                tmp.flush()
+                res = subprocess.run(["antiword", "-w", "0", tmp.name], capture_output=True, text=True, timeout=15)
+                if res.returncode == 0 and len(res.stdout.strip()) > 40:
+                    return res.stdout.strip(), []
+        except Exception:
+            pass
+
+    blocs = []
+    for m in re.finditer(rb"(?:[\x20-\x7e\xa0-\xff]\x00|\r\x00|\n\x00|\t\x00){18,}", dades_bytes):
+        try:
+            frag = m.group(0).decode("utf-16-le", errors="ignore").strip()
+            if len(re.findall(r"[A-Za-zÀ-ÿ]{3,}", frag)) >= 4:
+                if not any(soroll in frag for soroll in ("Microsoft", "Normal.dot", "Times New Roman", "Calibri", "Word.Document", "HYPERLINK")):
+                    blocs.append(frag)
+        except Exception:
+            pass
+
+    if not blocs:
+        for m in re.finditer(rb"[\x20-\x7e\xa0-\xff\r\n\t]{35,}", dades_bytes):
+            try:
+                frag = m.group(0).decode("cp1252", errors="ignore").strip()
+                if len(re.findall(r"[A-Za-zÀ-ÿ]{3,}", frag)) >= 5:
+                    if not any(soroll in frag for soroll in ("Microsoft", "Normal.dot", "Times New Roman", "Calibri", "Word.Document")):
+                        blocs.append(frag)
+            except Exception:
+                pass
+
+    return "\n".join(dict.fromkeys(blocs)), []
 
 
 def extreure_pdf_i_imatges(dades_bytes):
@@ -986,24 +1067,32 @@ def parsejar_correu(raw_bytes):
         content_id = (part.get("Content-ID") or "").strip()
         filename = decodificar_capcalera(part.get_filename() or "")
         filename_low = filename.lower()
+        es_attachment = ("attachment" in disposition) or bool(filename)
         payload = part.get_payload(decode=True)
         if not payload:
             continue
 
-        if content_type == "text/plain" and not filename:
+        # 1) Cos principal del correu (sense nom de fitxer adjunt)
+        if content_type == "text/plain" and not es_attachment:
             charset = part.get_content_charset() or "utf-8"
             text_pla.append(payload.decode(charset, errors="replace"))
-        elif content_type == "text/html" and not filename:
+        elif content_type == "text/html" and not es_attachment:
             charset = part.get_content_charset() or "utf-8"
             text_html.append(payload.decode(charset, errors="replace"))
+
+        # 2) Adjunts PDF
         elif content_type == "application/pdf" or filename_low.endswith(".pdf"):
             txt_pdf, imgs_pdf = extreure_pdf_i_imatges(payload)
             imatges_adjunts.extend(imgs_pdf)
             if len(txt_pdf.strip()) >= 80:
+                print(f"  [ADJUNT PDF] Llegit: '{filename or 'document.pdf'}' ({len(txt_pdf)} caràcters, {len(imgs_pdf)} imatge/s)")
                 adjunts_raw.append(txt_pdf.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf[:16000]}")
             else:
+                print(f"  [ADJUNT PDF ESCANEJAT] '{filename or 'document.pdf'}' enviat a lectura visual")
                 pdfs_escanejats.append(payload)
+
+        # 3) Adjunts Word modern (.docx)
         elif (
             content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             or filename_low.endswith(".docx")
@@ -1011,8 +1100,20 @@ def parsejar_correu(raw_bytes):
             txt_doc, imgs_doc = extreure_docx_i_imatges(payload)
             imatges_adjunts.extend(imgs_doc)
             if txt_doc.strip():
+                print(f"  [ADJUNT DOCX] Llegit: '{filename or 'document.docx'}' ({len(txt_doc)} caràcters, {len(imgs_doc)} imatge/s)")
                 adjunts_raw.append(txt_doc.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:16000]}")
+
+        # 4) Adjunts Word antic (.doc)
+        elif content_type == "application/msword" or filename_low.endswith(".doc"):
+            txt_doc_old, imgs_doc_old = extreure_doc_binari(payload)
+            imatges_adjunts.extend(imgs_doc_old)
+            if txt_doc_old.strip():
+                print(f"  [ADJUNT DOC] Llegit: '{filename or 'document.doc'}' ({len(txt_doc_old)} caràcters)")
+                adjunts_raw.append(txt_doc_old.strip()[:16000])
+                adjunts_text.append(f"--- ADJUNT DOC ({filename or 'document.doc'}) ---\n{txt_doc_old[:16000]}")
+
+        # 5) Adjunts LibreOffice / OpenOffice (.odt)
         elif (
             content_type == "application/vnd.oasis.opendocument.text"
             or filename_low.endswith(".odt")
@@ -1023,6 +1124,37 @@ def parsejar_correu(raw_bytes):
                 print(f"  [ADJUNT ODT] Llegit: '{filename or 'document.odt'}' ({len(txt_odt)} caràcters, {len(imgs_odt)} imatge/s)")
                 adjunts_raw.append(txt_odt.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:16000]}")
+
+        # 6) Adjunts de text enriquit (.rtf)
+        elif content_type in ("text/rtf", "application/rtf") or filename_low.endswith(".rtf"):
+            txt_rtf = extreure_rtf(payload)
+            if txt_rtf.strip():
+                print(f"  [ADJUNT RTF] Llegit: '{filename or 'document.rtf'}' ({len(txt_rtf)} caràcters)")
+                adjunts_raw.append(txt_rtf.strip()[:16000])
+                adjunts_text.append(f"--- ADJUNT RTF ({filename or 'document.rtf'}) ---\n{txt_rtf[:16000]}")
+
+        # 7) Adjunts de text pla (.txt, .md, .csv, text/plain com a adjunt)
+        elif (
+            (content_type == "text/plain" and es_attachment)
+            or filename_low.endswith((".txt", ".md", ".csv", ".text"))
+        ):
+            charset = part.get_content_charset()
+            txt_adj = extreure_text_pla_bytes(payload, charset_hint=charset)
+            if txt_adj.strip():
+                print(f"  [ADJUNT TXT] Llegit: '{filename or 'nota.txt'}' ({len(txt_adj)} caràcters)")
+                adjunts_raw.append(txt_adj.strip()[:16000])
+                adjunts_text.append(f"--- ADJUNT TEXT ({filename or 'nota.txt'}) ---\n{txt_adj[:16000]}")
+
+        # 8) Adjunts HTML (.html, .htm)
+        elif (content_type == "text/html" and es_attachment) or filename_low.endswith((".html", ".htm")):
+            html_adj = extreure_text_pla_bytes(payload, charset_hint=part.get_content_charset())
+            txt_html_adj = BeautifulSoup(html_adj, "html.parser").get_text("\n", strip=True)
+            if txt_html_adj.strip():
+                print(f"  [ADJUNT HTML] Llegit: '{filename or 'document.html'}' ({len(txt_html_adj)} caràcters)")
+                adjunts_raw.append(txt_html_adj.strip()[:16000])
+                adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_adj[:16000]}")
+
+        # 9) Imatges adjuntes o incrustades
         elif content_type.startswith("image/"):
             es_inline_plantilla = (
                 "inline" in disposition
@@ -1090,7 +1222,6 @@ def parsejar_correu(raw_bytes):
             uniques.append(im)
     imatges_finals = uniques[:1]
 
-    # Llista d'imatges per a visió/OCR (comunicats i cartells amb text incrustat)
     candidates_lectura = imatges_lectura_adjunts + imatges_lectura_html + imatges_web
     uniques_lectura = []
     vistos_hash_lec = set()
@@ -1240,10 +1371,10 @@ def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp)
     entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
 
     prompt_fase1 = f"""
-Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
+Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
 
 LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
-- Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta**. Llegeix íntegrament tot el text visible dins les imatges adjuntes abans de classificar.
+- Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta** o un fitxer adjunt. Llegeix íntegrament tot el text visible abans de classificar.
 
 TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUBLICAR):
 - Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
@@ -1263,11 +1394,12 @@ TASCA 1 — FILTRATGE D'ACTES CULTURALS I FESTIUS I CONTROL ESTRICTE DE DUPLICAT
    - Grans festivals o cites culturals de primer nivell estatal (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid, etc.).
    - Nomenaments, efemèrides o anuncis oficials d'institucions culturals estatals de primer ordre (Acadèmia de Cinema, RAE, SGAE, Ministeri de Cultura, etc.) amb impacte cultural general.
    - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats sense vinculació mallorquina ni rellevància nacional de primer ordre.
-4) NOVETATS CULTURALS I BUTLLETINS EDITORIALS ACCESSIBLES DES DE MALLORCA:
-   - Publicació o llançament de LLIBRES i BUTLLETINS O SELECCIONS TEMÀTIQUES D'EDITORIALS (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`), llançaments musicals (`"musica"`) o premis i beques culturals oberts a creadors de Mallorca (`"cultura"`).
+4) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
+   - Publicació o llançament de **llibres concrets** amb títol, autoria i informació editorial (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`), llançaments musicals (`"musica"`) o premis literaris/artístics i beques de creació obertes a creadors de Mallorca (`"cultura"`).
 
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És una notícia embargada (`"es_embargada": true`).
+- És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors** (per exemple: *"regalar té premi"*, *"participa en el sorteig"*, *"guanya un lot de llibres"*, campanyes comercials de compra o catàlegs de regal sense presentació de novetats editorials concretes). Cal distingir-ho dels certàmens literaris o premis de creació per a escriptors/artistes, que sí que s'accepten.
 - Tracta de política partidista, peticions de dimissió entre partits polítics, successos, esports o economia sense relació cultural.
 - És una convocatòria logística o comercial per a paradistes, mercats, barres o estands comercials.
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
@@ -1312,14 +1444,14 @@ def _fase2_redactar_article_periodistic(material_base, correu, metadades):
 
     prompt_redaccio = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
-Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text que aparegui dins les imatges o cartells adjunts) i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
+Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text dels adjunts TXT, RTF, DOC, PDF, Word, ODT i de les imatges o cartells adjunts) i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
 
 REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
-- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original (text o imatges adjuntes).
-- **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article. La llargada de la notícia ha de correspondre únicament a la quantitat de dades reals disponibles al material font (normalment entre 200 i 550 paraules).
+- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original (text, adjunts o imatges adjuntes).
+- **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article. La llargada de la notícia ha de correspondre únicament a la quantitat de dades reals disponibles al material font (normalment entre 200 i 600 paraules).
 - **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
 - **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
-- **Fidelitat absoluta als detalls:** Si el text o la imatge adjunta esmenten establiments concrets, carrers, repartiment d'actors, entitats signants o dates d'un cicle, han d'aparèixer TOTS amb exactitud.
+- **Fidelitat absoluta als detalls:** Si el text, l'adjunt o la imatge esmenten exposicions concretes, artistes, comissaris, establiments, carrers, entitats signants o dates d'un cicle, han d'aparèixer TOTS amb exactitud.
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
 - **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
@@ -1331,7 +1463,7 @@ TRACTAMENT I ESTIL PERIODÍSTIC:
 ESTRUCTURA HTML NETA:
 - Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr> i sense imatges ni peus de foto inserits).
 - **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4). Si la notícia és curta (menys de 220 paraules), no posis cap subtítol `<h2>`.
-- **Llistes dins del cos:** Si la nota detalla diverses cites futures d'un cicle o programa, pots presentar-les amb una llista clara `<ul><li><strong>Data:</strong> descripció...</li></ul>`.
+- **Llistes dins del cos:** Si la nota detalla diverses cites futures o exposicions d'una temporada, pots presentar-les amb una llista clara `<ul><li><strong>Títol / Data:</strong> descripció...</li></ul>`.
 - **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
 - **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals i dates rellevants).
 - **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
