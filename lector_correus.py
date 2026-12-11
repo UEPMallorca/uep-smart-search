@@ -37,13 +37,17 @@ IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 MAX_MIDA_IMATGE_PX = 1200
 MAX_MIDA_IMATGE_LECTURA_PX = 1600
 
+# Remitents verificats de l'editor (es publiquen sempre sense passar pels filtres de descart)
+CORREUS_EDITOR = {"hola@salseoapp.com"}
+DOMINIS_INTERNS_IGNORAR = ("salseoapp.com", "uepmallorca.app")
+
 # Autors de cròniques (es publiquen íntegrament sense modificar ni una paraula i amb la seva firma)
 AUTORS_CRONIQUES = [
     {
         "nom_canon": "Tino Martínez",
         "alies": ["tino martínez", "tino martinez"],
         "emails": [],
-        "nomes_signatura_text": True,  # Evita confondre notes de premsa reenviades des del teu correu
+        "nomes_signatura_text": True,  # Evita confondre notícies enviades des de hola@salseoapp.com si no van signades com a crònica
         "wp_user_id": None,
     },
     {
@@ -239,6 +243,14 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
 )
 
 
+def es_correu_editor(*capcaleres):
+    for cap in capcaleres:
+        _, adreca = parseaddr(cap or "")
+        if adreca.strip().lower() in CORREUS_EDITOR:
+            return True
+    return False
+
+
 def _parsejar_json_segur(text_resposta):
     txt = (text_resposta or "").strip()
     txt = re.sub(r"^```json\s*", "", txt, flags=re.IGNORECASE)
@@ -322,9 +334,11 @@ def extreure_web_del_remitent(remitent_capcalera):
     if "@" not in adreca:
         return ""
     domini = adreca.split("@", 1)[1].strip().lower()
-    if not domini or domini in DOMINIS_CORREU_GENERIC:
+    if not domini or domini in DOMINIS_CORREU_GENERIC or domini in DOMINIS_INTERNS_IGNORAR:
         return ""
     if any(domini.endswith(f".{gen}") for gen in DOMINIS_CORREU_GENERIC):
+        return ""
+    if any(domini.endswith(f".{dom}") for dom in DOMINIS_INTERNS_IGNORAR):
         return ""
     if domini.startswith("www."):
         return f"https://{domini}"
@@ -1029,17 +1043,14 @@ def llegir_enllac_nota_premsa(url):
 
         contenidor = _localitzar_contenidor_article(soup, url)
 
-        # 1) Cercar primer dins el contenidor estret de la notícia
         for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:10]:
             afegir_si_valida(u, "IMG WEB article")
 
-        # 2) Si la foto principal va en un bloc germà fora de .asset-full-content, cercar a tot el cos net
         cos_general = soup.body or soup
         if not imatges_web and contenidor is not cos_general:
             for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:12]:
                 afegir_si_valida(u, "IMG WEB pàgina")
 
-        # 3) Només com a darrer recurs si no hi ha cap imatge al cos, usar og:image / twitter:image
         if not imatges_web:
             for u_meta in meta_urls:
                 afegir_si_valida(u_meta, "IMG WEB meta")
@@ -1058,9 +1069,15 @@ def parsejar_correu(raw_bytes):
     msg = email.message_from_bytes(raw_bytes)
     assumpte = decodificar_capcalera(msg.get("Subject"))
     remitent = decodificar_capcalera(msg.get("From"))
+    reply_to = decodificar_capcalera(msg.get("Reply-To"))
+    sender = decodificar_capcalera(msg.get("Sender"))
+    es_editor = es_correu_editor(remitent, reply_to, sender)
     web_remitent = extreure_web_del_remitent(remitent)
     data_str = msg.get("Date", "")
     message_id = (msg.get("Message-ID") or "").strip()
+
+    if es_editor:
+        print("  [EDITOR VERIFICAT] Correu procedent de hola@salseoapp.com — publicació prioritària garantida.")
 
     text_pla = []
     text_html = []
@@ -1085,7 +1102,6 @@ def parsejar_correu(raw_bytes):
         if not payload:
             continue
 
-        # 1) Cos principal del correu (sense nom de fitxer adjunt)
         if content_type == "text/plain" and not es_attachment:
             charset = part.get_content_charset() or "utf-8"
             text_pla.append(payload.decode(charset, errors="replace"))
@@ -1093,7 +1109,6 @@ def parsejar_correu(raw_bytes):
             charset = part.get_content_charset() or "utf-8"
             text_html.append(payload.decode(charset, errors="replace"))
 
-        # 2) Adjunts PDF
         elif content_type == "application/pdf" or filename_low.endswith(".pdf"):
             txt_pdf, imgs_pdf = extreure_pdf_i_imatges(payload)
             imatges_adjunts.extend(imgs_pdf)
@@ -1105,7 +1120,6 @@ def parsejar_correu(raw_bytes):
                 print(f"  [ADJUNT PDF ESCANEJAT] '{filename or 'document.pdf'}' enviat a lectura visual")
                 pdfs_escanejats.append(payload)
 
-        # 3) Adjunts Word modern (.docx)
         elif (
             content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             or filename_low.endswith(".docx")
@@ -1117,7 +1131,6 @@ def parsejar_correu(raw_bytes):
                 adjunts_raw.append(txt_doc.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:16000]}")
 
-        # 4) Adjunts Word antic (.doc)
         elif content_type == "application/msword" or filename_low.endswith(".doc"):
             txt_doc_old, imgs_doc_old = extreure_doc_binari(payload)
             imatges_adjunts.extend(imgs_doc_old)
@@ -1126,7 +1139,6 @@ def parsejar_correu(raw_bytes):
                 adjunts_raw.append(txt_doc_old.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT DOC ({filename or 'document.doc'}) ---\n{txt_doc_old[:16000]}")
 
-        # 5) Adjunts LibreOffice / OpenOffice (.odt)
         elif (
             content_type == "application/vnd.oasis.opendocument.text"
             or filename_low.endswith(".odt")
@@ -1138,7 +1150,6 @@ def parsejar_correu(raw_bytes):
                 adjunts_raw.append(txt_odt.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:16000]}")
 
-        # 6) Adjunts de text enriquit (.rtf)
         elif content_type in ("text/rtf", "application/rtf") or filename_low.endswith(".rtf"):
             txt_rtf = extreure_rtf(payload)
             if txt_rtf.strip():
@@ -1146,7 +1157,6 @@ def parsejar_correu(raw_bytes):
                 adjunts_raw.append(txt_rtf.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT RTF ({filename or 'document.rtf'}) ---\n{txt_rtf[:16000]}")
 
-        # 7) Adjunts de text pla (.txt, .md, .csv, text/plain com a adjunt)
         elif (
             (content_type == "text/plain" and es_attachment)
             or filename_low.endswith((".txt", ".md", ".csv", ".text"))
@@ -1158,7 +1168,6 @@ def parsejar_correu(raw_bytes):
                 adjunts_raw.append(txt_adj.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT TEXT ({filename or 'nota.txt'}) ---\n{txt_adj[:16000]}")
 
-        # 8) Adjunts HTML (.html, .htm)
         elif (content_type == "text/html" and es_attachment) or filename_low.endswith((".html", ".htm")):
             html_adj = extreure_text_pla_bytes(payload, charset_hint=part.get_content_charset())
             txt_html_adj = BeautifulSoup(html_adj, "html.parser").get_text("\n", strip=True)
@@ -1167,7 +1176,6 @@ def parsejar_correu(raw_bytes):
                 adjunts_raw.append(txt_html_adj.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_adj[:16000]}")
 
-        # 9) Imatges adjuntes o incrustades
         elif content_type.startswith("image/"):
             es_inline_plantilla = (
                 "inline" in disposition
@@ -1253,6 +1261,7 @@ def parsejar_correu(raw_bytes):
         "message_id": message_id,
         "assumpte": assumpte,
         "remitent": remitent,
+        "es_editor": es_editor,
         "web_remitent": web_remitent,
         "data": data_str,
         "cos_text": cos_text[:10000],
@@ -1382,55 +1391,66 @@ Si ja hi és, retorna `"es_noticia_cultural_mallorca": false` i indica-ho a `"mo
 
 def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp):
     entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
+    es_editor = bool(correu.get("es_editor"))
+
+    instruccio_editor = (
+        """
+PRIORITAT ABSOLUTA — CORREU VERIFICAT DE L'EDITOR (hola@salseoapp.com):
+- Aquest correu prové directament de l'editor d'UEP! Mallorca (`hola@salseoapp.com`).
+- És una notícia VERIFICADA i s'ha de publicar OBLIGATÒRIAMENT (`"es_noticia_cultural_mallorca": true`, `"es_embargada": false`).
+- **NO la descartis sota cap concepte.** Genera directament el titular periodístic, la categoria, les etiquetes, la meta descripció i els camps d'esdeveniment si corresponen.
+"""
+        if es_editor else ""
+    )
 
     prompt_fase1 = f"""
 Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
-
+{instruccio_editor}
 LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
 - Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta** o un fitxer adjunt. Llegeix íntegrament tot el text visible abans de classificar.
 
 TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUBLICAR):
-- Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
+- Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR** (llevat que sigui un correu directe de l'editor).
 - Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
 
-TASCA 1 — FILTRATGE D'ACTES CULTURALS, COMUNICATS I NOVETATS:
-1) ACTES CULTURALS, COMUNICATS DEL SECTOR CULTURAL I FESTES A MALLORCA:
+TASCA 1 — FILTRATGE D'ACTES CULTURALS, COMUNICATS I NOVETATS (llevat que sigui un correu verificat de l'editor):
+1) **DESCARTA ESTRICTAMENT TOTES LES CONVOCATÒRIES (MOLT IMPORTANT — NO SÓN NOTÍCIES):**
+   - **Convocatòries de premsa / rodes de premsa / invitacions als mitjans:** Descarta qualsevol correu que sigui una *"Convocatòria de premsa"*, *"Convocatòria als mitjans"*, *"Roda de premsa"*, *"Atenció als mitjans"* o acreditació per a periodistes. Són avisos per als mitjans, NO notícies per als lectors.
+   - **Convocatòries de subvencions, ajudes, beques, residències o obertura de terminis:** Descarta qualsevol *"Convocatòria de..."*, obertura de termini d'inscripció, bases de subvencions, ajudes, residències artístiques o certàmens. Només s'accepten actes culturals/festius per al públic o resolucions/lliuraments de premis ja atorgats.
+   - **Convocatòries per a paradistes o muntatge de barres:** Descarta qualsevol inscripció comercial per a mercats, mostres o festes.
+2) ACTES CULTURALS, COMUNICATS DEL SECTOR CULTURAL I FESTES A MALLORCA:
    - S'accepten els actes culturals i festius dirigits al públic general (concerts, teatre, dansa, exposicions, presentacions de llibres, cinema, xerrades culturals, festes populars, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
    - S'accepten també els **comunicats o posicionaments d'entitats, jurats i associacions culturals de Mallorca** (per exemple, comunicats de jurats de premis com els Ciutat de Palma, associacions d'artistes, comissaris, galeristes, músics, escriptors o gestors culturals de les Illes Balears).
-   - **DESCARTA ESTRICTAMENT** qualsevol crida o obertura d'inscripcions dirigida a paradistes, venedors, artesans comercials, foodtrucks o per muntar barres en mercats, mostres o festes.
-2) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA:
+3) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA:
    - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe i rellevant amb Mallorca**:
      * Participació d'artistes, companyies, músics, escriptors, comissaris o creadors mallorquins o residents a Mallorca.
      * Projectes, gires o exposicions impulsats, produïts o patrocinats per institucions o entitats de Mallorca.
-3) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA NACIONAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
+4) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA NACIONAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
    - Grans premis i gales culturals de referència a Espanya (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, etc.).
    - Grans festivals o cites culturals de primer nivell estatal (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid, etc.).
    - Nomenaments, efemèrides o anuncis oficials d'institucions culturals estatals de primer ordre (Acadèmia de Cinema, RAE, SGAE, Ministeri de Cultura, etc.) amb impacte cultural general.
    - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats sense vinculació mallorquina ni rellevància nacional de primer ordre.
-4) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
-   - Publicació o llançament de **llibres concrets** amb títol, autoria i informació editorial (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`), llançaments musicals (`"musica"`) o premis literaris/artístics i beques de creació obertes a creadors de Mallorca (`"cultura"`).
+5) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
+   - Publicació o llançament de **llibres concrets** amb títol, autoria i informació editorial (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`) o llançaments musicals (`"musica"`).
 
 CONTROL ESTRICTE DE DUPLICATS VS. ACTUALITZACIONS I NOVES ACCIONS (MOLT IMPORTANT):
 Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallorca:
 {entrades_wp_str}
 
-- **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet, convocatòria o comunicat ja publicat** sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa, un recordatori sense dades noves o dues notes sobre el mateix acte exacte ja cobert).
-- **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, certamen o polèmica ja tractat anteriorment a UEP! Mallorca. Per exemple:
-  * Un nou comunicat oficial, aclariment o rèplica d'un jurat, artista, entitat o institució arran d'una notícia, decisió o controvèrsia prèvia (com ara un comunicat del jurat dels Premis Ciutat de Palma després d'una notícia anterior sobre el certamen).
-  * L'anunci de guanyadors, finalistes, nous artistes confirmats, canvis d'horari/espai o pròrrogues d'un festival o premi del qual abans només s'havia publicat l'obertura o l'avanç.
-  * Una nova fase, resposta institucional o conseqüència posterior d'un assumpte cultural ja existent.
+- **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet o comunicat ja publicat** sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa o un recordatori sense dades noves).
+- **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, certamen o polèmica ja tractat anteriorment a UEP! Mallorca (per exemple: un comunicat del jurat, una contestació institucional, l'anunci de guanyadors o canvis de programació).
 
-Descarta (`"es_noticia_cultural_mallorca": false`) si:
+Descarta (`"es_noticia_cultural_mallorca": false`) si (llevat que sigui correu de l'editor):
 - És una notícia embargada (`"es_embargada": true`).
+- És qualsevol tipus de convocatòria (convocatòria de premsa, roda de premsa, convocatòria de subvencions, beques, ajudes, residències o obertura de terminis).
 - És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
-- És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors** (per exemple: *"regalar té premi"*, *"participa en el sorteig"*, *"guanya un lot de llibres"*).
+- És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors**.
 - Tracta de política partidista, peticions de dimissió entre partits polítics, successos, esports o economia sense relació cultural.
-- És una convocatòria logística o comercial per a paradistes, mercats, barres o estands comercials.
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
 - No conté informació llegible ni al text ni a cap imatge/PDF adjunt.
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat** (mai repeteixis el titular de la notícia anterior).
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
@@ -1453,7 +1473,13 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
         )
     )
     dades = _parsejar_json_segur(resp.text)
-    if dades.get("es_embargada"):
+
+    # Garantia absoluta de publicació si el correu prové de l'editor (hola@salseoapp.com)
+    if es_editor:
+        dades["es_embargada"] = False
+        dades["es_noticia_cultural_mallorca"] = True
+        dades["motiu_descart"] = ""
+    elif dades.get("es_embargada"):
         dades["es_noticia_cultural_mallorca"] = False
         if not dades.get("motiu_descart"):
             dades["motiu_descart"] = "Notícia embargada (prohibit publicar)"
@@ -1472,7 +1498,7 @@ REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
 - **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original (text, adjunts o imatges adjuntes).
 - **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article. La llargada de la notícia ha de correspondre únicament a la quantitat de dades reals disponibles al material font (normalment entre 200 i 600 paraules).
 - **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
-- **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
+- **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni `salseoapp.com`, ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
 - **Fidelitat absoluta als detalls:** Si el text, l'adjunt o la imatge esmenten exposicions concretes, artistes, comissaris, establiments, carrers, entitats signants o dates d'un cicle, han d'aparèixer TOTS amb exactitud.
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
@@ -1513,13 +1539,16 @@ Titular periodístic de referència: "{titol_ref}"
 
 
 def processar_amb_gemini(correu, entrades_existents_wp):
-    motiu_embargo = detectar_embargo_premsa(correu)
-    if motiu_embargo:
-        return {
-            "es_embargada": True,
-            "es_noticia_cultural_mallorca": False,
-            "motiu_descart": f"Notícia embargada detectada ('{motiu_embargo}') — prohibit publicar",
-        }
+    es_editor = bool(correu.get("es_editor"))
+
+    if not es_editor:
+        motiu_embargo = detectar_embargo_premsa(correu)
+        if motiu_embargo:
+            return {
+                "es_embargada": True,
+                "es_noticia_cultural_mallorca": False,
+                "motiu_descart": f"Notícia embargada detectada ('{motiu_embargo}') — prohibit publicar",
+            }
 
     autor_cronica = detectar_autor_cronica(correu)
     if autor_cronica:
@@ -1530,7 +1559,7 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     paraules_font = len(re.findall(r"\b\w+\b", bloc_contingut_real))
     te_imatges_lectura = bool(correu.get("imatges_lectura") or correu.get("imatges"))
 
-    if paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
+    if not es_editor and paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
         return {
             "es_noticia_cultural_mallorca": False,
             "motiu_descart": f"Contingut insuficient ({paraules_font} paraules; possible enllaç sense text accessible)",
