@@ -444,12 +444,14 @@ def obtenir_entrades_recents_wp():
             r = peticio_wp("GET", "/posts", params={"per_page": 45, "status": estat}, timeout=20)
             if r is not None and r.status_code == 200:
                 for p in r.json():
+                    data_pub = (p.get("date") or "")[:10]
                     t = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
                     exc = BeautifulSoup(p.get("excerpt", {}).get("rendered", ""), "html.parser").get_text(strip=True)
                     if not exc:
-                        exc = BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text(strip=True)[:220]
+                        exc = BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text(strip=True)[:260]
                     if t:
-                        entrades.append(f"{t} — {exc[:180]}")
+                        prefix_data = f"[{data_pub}] " if data_pub else ""
+                        entrades.append(f"{prefix_data}{t} — {exc[:240]}")
     except Exception as e:
         print(f"Avís obtenint entrades recents de WP: {e}")
     return entrades
@@ -1031,7 +1033,7 @@ def llegir_enllac_nota_premsa(url):
         for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:10]:
             afegir_si_valida(u, "IMG WEB article")
 
-        # 2) Si la foto principal va en un bloc germà fora de .asset-full-content (ex. Consell de Mallorca), cercar a tot el cos net
+        # 2) Si la foto principal va en un bloc germà fora de .asset-full-content, cercar a tot el cos net
         cos_general = soup.body or soup
         if not imatges_web and contenidor is not cos_general:
             for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:12]:
@@ -1391,10 +1393,10 @@ TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUB
 - Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
 - Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
 
-TASCA 1 — FILTRATGE D'ACTES CULTURALS I FESTIUS I CONTROL ESTRICTE DE DUPLICATS:
+TASCA 1 — FILTRATGE D'ACTES CULTURALS, COMUNICATS I NOVETATS:
 1) ACTES CULTURALS, COMUNICATS DEL SECTOR CULTURAL I FESTES A MALLORCA:
    - S'accepten els actes culturals i festius dirigits al públic general (concerts, teatre, dansa, exposicions, presentacions de llibres, cinema, xerrades culturals, festes populars, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
-   - S'accepten també els **comunicats o posicionaments d'entitats i associacions culturals de Mallorca** (per exemple, associacions d'artistes, comissaris, galeristes, músics, escriptors o gestors culturals de les Illes Balears).
+   - S'accepten també els **comunicats o posicionaments d'entitats, jurats i associacions culturals de Mallorca** (per exemple, comunicats de jurats de premis com els Ciutat de Palma, associacions d'artistes, comissaris, galeristes, músics, escriptors o gestors culturals de les Illes Balears).
    - **DESCARTA ESTRICTAMENT** qualsevol crida o obertura d'inscripcions dirigida a paradistes, venedors, artesans comercials, foodtrucks o per muntar barres en mercats, mostres o festes.
 2) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA:
    - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe i rellevant amb Mallorca**:
@@ -1408,18 +1410,27 @@ TASCA 1 — FILTRATGE D'ACTES CULTURALS I FESTIUS I CONTROL ESTRICTE DE DUPLICAT
 4) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
    - Publicació o llançament de **llibres concrets** amb títol, autoria i informació editorial (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`), llançaments musicals (`"musica"`) o premis literaris/artístics i beques de creació obertes a creadors de Mallorca (`"cultura"`).
 
+CONTROL ESTRICTE DE DUPLICATS VS. ACTUALITZACIONS I NOVES ACCIONS (MOLT IMPORTANT):
+Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallorca:
+{entrades_wp_str}
+
+- **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet, convocatòria o comunicat ja publicat** sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa, un recordatori sense dades noves o dues notes sobre el mateix acte exacte ja cobert).
+- **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, certamen o polèmica ja tractat anteriorment a UEP! Mallorca. Per exemple:
+  * Un nou comunicat oficial, aclariment o rèplica d'un jurat, artista, entitat o institució arran d'una notícia, decisió o controvèrsia prèvia (com ara un comunicat del jurat dels Premis Ciutat de Palma després d'una notícia anterior sobre el certamen).
+  * L'anunci de guanyadors, finalistes, nous artistes confirmats, canvis d'horari/espai o pròrrogues d'un festival o premi del qual abans només s'havia publicat l'obertura o l'avanç.
+  * Una nova fase, resposta institucional o conseqüència posterior d'un assumpte cultural ja existent.
+
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És una notícia embargada (`"es_embargada": true`).
-- És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors** (per exemple: *"regalar té premi"*, *"participa en el sorteig"*, *"guanya un lot de llibres"*, campanyes comercials de compra o catàlegs de regal sense presentació de novetats editorials concretes). Cal distingir-ho dels certàmens literaris o premis de creació per a escriptors/artistes, que sí que s'accepten.
+- És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
+- És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors** (per exemple: *"regalar té premi"*, *"participa en el sorteig"*, *"guanya un lot de llibres"*).
 - Tracta de política partidista, peticions de dimissió entre partits polítics, successos, esports o economia sense relació cultural.
 - És una convocatòria logística o comercial per a paradistes, mercats, barres o estands comercials.
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
 - No conté informació llegible ni al text ni a cap imatge/PDF adjunt.
-- Tracta del MATEIX acte, comunicat, llibre o nota de premsa que ja figura en aquest llistat d'UEP! Mallorca:
-{entrades_wp_str}
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait.
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat** (mai repeteixis el titular de la notícia anterior).
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
@@ -1466,6 +1477,7 @@ REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
 - **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
+  * Si el correu és un nou comunicat, rèplica, actualització o nova fase sobre un assumpte cultural ja tractat prèviament, destaca des de la primera frase quin és el **nou fet, posicionament o decisió** que aporta aquest document.
   * Si l'acte se celebra fora de Mallorca i compta amb artistes o institucions de Mallorca, destaca'ls des del primer paràgraf.
   * Si es tracta d'un gran esdeveniment o premi cultural de rellevància nacional o internacional (com ara els Premis Goya, Premis Max, festivals estatals, etc.) sense participació mallorquina directa, enfoca el primer paràgraf directament en el fet noticiable nacional amb rigor periodístic.
 - **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
