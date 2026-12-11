@@ -47,7 +47,7 @@ AUTORS_CRONIQUES = [
         "nom_canon": "Tino Martínez",
         "alies": ["tino martínez", "tino martinez"],
         "emails": [],
-        "nomes_signatura_text": True,  # Evita confondre notícies enviades des de hola@salseoapp.com si no van signades com a crònica
+        "nomes_signatura_text": True,
         "wp_user_id": None,
     },
     {
@@ -169,6 +169,12 @@ PARAULES_ENLLAC_IGNORAR = (
     "seu-electronica", "sede-electronica", "/newform/", "/profile/"
 )
 
+RUTES_INDEX_GENERIQUES = {
+    "noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura",
+    "espectacles", "programacio", "programacion", "calendari", "calendario",
+    "esdeveniments", "eventos", "sala-de-premsa", "sala-de-prensa", "premsa", "prensa"
+}
+
 TEXTOS_ENLLAC_IGNORAR = (
     "haz clic aquí", "clic aquí", "fes clic aquí", "ver en el navegador",
     "veure al navegador", "versión web", "versió web", "darse de baja",
@@ -182,12 +188,13 @@ TEXTOS_ENLLAC_PRIORITARIS = (
 )
 
 PARAULES_IMATGE_IGNORAR = (
-    "logo", "icon", "icono", "facebook", "instagram", "twitter", "youtube",
+    "logo", "icon", "icono", "favicon", "facebook", "instagram", "twitter", "youtube",
     "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
-    "footer", "header", "capcalera", "cabecera", "pie", "peu", "escudo", "escut",
-    "banner", "franja", "separador", "divider", "bullet", "fletxa", "flecha", "arrow",
-    "marca-consell", "cunya", "cunyalila", "placeholder", "default", "avatar",
-    "spinner", "loading", "qr", "viewstripo.email", "stripo.email", "hero-poster", "home_feature"
+    "footer", "header", "capcalera", "cabecera", "pie-de-pagina", "peu-de-pagina",
+    "escudo", "escut", "banner", "franja", "separador", "divider", "bullet",
+    "fletxa", "flecha", "arrow", "marca-consell", "marca_consell", "cunya", "cunyalila",
+    "placeholder", "default", "avatar", "spinner", "loading", "qr",
+    "viewstripo.email", "stripo.email", "hero-poster", "home_feature"
 )
 
 PARAMETRES_RASTREIG = {
@@ -249,6 +256,23 @@ def es_correu_editor(*capcaleres):
         if adreca.strip().lower() in CORREUS_EDITOR:
             return True
     return False
+
+
+def _es_url_index_generic(url):
+    try:
+        parsed = urlparse(url)
+        if parsed.query:
+            return False
+        segments = [s.lower() for s in parsed.path.split("/") if s]
+        if not segments:
+            return True
+        if segments[-1] in RUTES_INDEX_GENERIQUES:
+            return True
+        if len(segments) == 1 and segments[0] in ("ca", "es", "en"):
+            return True
+        return False
+    except Exception:
+        return False
 
 
 def _parsejar_json_segur(text_resposta):
@@ -593,8 +617,8 @@ def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
     return fons
 
 
-def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False):
-    mida_min_bytes = 4 * 1024 if mode_lectura else 7 * 1024
+def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline_email=False):
+    mida_min_bytes = 4 * 1024 if mode_lectura else 8 * 1024
     if not dades_bytes or len(dades_bytes) < mida_min_bytes:
         return None
     nom_low = (nom_referencia or "").lower()
@@ -603,19 +627,23 @@ def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False):
     try:
         img = Image.open(io.BytesIO(dades_bytes))
         ample_orig, alt_orig = img.size
-        min_w, min_h = (180, 140) if mode_lectura else (220, 180)
+        min_w, min_h = (180, 140) if mode_lectura else (240, 180)
         if ample_orig < min_w or alt_orig < min_h:
             return None
         ratio = ample_orig / float(alt_orig)
         if mode_lectura:
             if ratio > 4.0 or ratio < 0.15:
                 return None
+        elif es_inline_email:
+            # Evitar bàners horitzontals de capçalera o signatura institucional dels correus
+            if ratio > 2.1 or ratio < 0.35:
+                return None
         else:
             if ratio > 2.8 or ratio < 0.25:
                 return None
 
         thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
-        min_colors = 3 if mode_lectura else 6
+        min_colors = 3 if mode_lectura else (45 if es_inline_email else 10)
         if thumb_colors is not None and len(thumb_colors) < min_colors:
             return None
 
@@ -661,12 +689,17 @@ def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False):
         return None
 
 
-def _url_imatge_de_tag(img_tag, base_url=""):
-    for attr in ("data-src", "data-lazy-src", "data-lazy", "data-original", "data-full-url", "src"):
-        val = (img_tag.get(attr) or "").strip()
+def _url_imatge_de_tag(tag, base_url=""):
+    attrs_img = (
+        "data-src", "data-lazy-src", "data-lazy", "data-original",
+        "data-full-url", "data-image", "data-large", "data-splide-lazy",
+        "data-flickity-lazyload", "data-zoom-image", "src"
+    )
+    for attr in attrs_img:
+        val = (tag.get(attr) or "").strip()
         if val and not val.startswith("data:"):
             return urljoin(base_url, val) if base_url else val
-    srcset = (img_tag.get("srcset") or img_tag.get("data-srcset") or "").strip()
+    srcset = (tag.get("srcset") or tag.get("data-srcset") or "").strip()
     if srcset:
         parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
         if parts:
@@ -676,7 +709,7 @@ def _url_imatge_de_tag(img_tag, base_url=""):
     return ""
 
 
-def _descarregar_imatge_url(url, referer="", mode_lectura=False):
+def _descarregar_imatge_url(url, referer="", mode_lectura=False, es_inline_email=False):
     if not url or not url.startswith(("http://", "https://")):
         return None
     try:
@@ -688,7 +721,7 @@ def _descarregar_imatge_url(url, referer="", mode_lectura=False):
             ctype = (r.headers.get("Content-Type") or "").lower()
             if ctype and not (ctype.startswith("image/") or "octet-stream" in ctype):
                 return None
-            return validar_imatge(r.content, url, mode_lectura=mode_lectura)
+            return validar_imatge(r.content, url, mode_lectura=mode_lectura, es_inline_email=es_inline_email)
     except Exception:
         pass
     return None
@@ -877,7 +910,7 @@ def extreure_imatges_html(html_body):
         if img_lec:
             print(f"  [IMG HTML] Trobada: {u[:80]} ({img_lec['ample']}x{img_lec['alt']} px)")
             imatges_lectura.append(img_lec)
-            img_por = _descarregar_imatge_url(u, mode_lectura=False)
+            img_por = _descarregar_imatge_url(u, mode_lectura=False, es_inline_email=True)
             if img_por:
                 imatges_portada.append(img_por)
         if len(imatges_lectura) >= 4:
@@ -965,36 +998,71 @@ def _localitzar_contenidor_article(soup, url):
 
 def _recollir_urls_imatge_zona(zona, base_url):
     candidates = []
-    for img_tag in zona.find_all("img"):
-        u = _url_imatge_de_tag(img_tag, base_url=base_url)
-        alt_text = img_tag.get("alt", "")
-        if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
-            candidates.append(u)
 
-    for source_tag in zona.find_all("source"):
-        srcset = (source_tag.get("srcset") or "").strip()
-        if srcset:
-            parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
-            if parts:
-                u_src = urljoin(base_url, parts[-1])
-                if not any(p in u_src.lower() for p in PARAULES_IMATGE_IGNORAR):
-                    candidates.append(u_src)
+    # Prioritzar primer els blocs de carrusel o galeria (com les notícies del Consell de Mallorca)
+    carrusels = zona.select(
+        "[class*='carousel'], [class*='carrusel'], [class*='slider'], "
+        "[class*='swiper'], [class*='galeria'], [class*='gallery'], figure"
+    )
+    zones_ordre = list(carrusels) + [zona]
 
-    for a_tag in zona.find_all("a", href=True):
-        href = urljoin(base_url, a_tag["href"].strip())
-        low = href.lower().split("?")[0]
-        if low.endswith((".jpg", ".jpeg", ".png", ".webp")) or "/documents/" in low or "/image/journal/" in href.lower() or "/sites/default/files/" in low:
-            if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
-                candidates.append(href)
+    for bloc in zones_ordre:
+        for img_tag in bloc.find_all("img"):
+            u = _url_imatge_de_tag(img_tag, base_url=base_url)
+            alt_text = img_tag.get("alt", "")
+            if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
+                candidates.append(u)
 
-    for elem_bg in zona.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
-        m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
-        if m_bg and m_bg.group(1):
-            u_bg = urljoin(base_url, m_bg.group(1).strip())
-            if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
-                candidates.append(u_bg)
+        for source_tag in bloc.find_all("source"):
+            u_s = _url_imatge_de_tag(source_tag, base_url=base_url)
+            if u_s and not any(p in u_s.lower() for p in PARAULES_IMATGE_IGNORAR):
+                candidates.append(u_s)
+
+        for a_tag in bloc.find_all("a", href=True):
+            href = urljoin(base_url, a_tag["href"].strip())
+            low = href.lower().split("?")[0]
+            if (
+                low.endswith((".jpg", ".jpeg", ".png", ".webp"))
+                or "/documents/" in low
+                or "/image/journal/" in href.lower()
+                or "/sites/default/files/" in low
+            ):
+                if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
+                    candidates.append(href)
+
+        for elem_bg in bloc.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
+            m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
+            if m_bg and m_bg.group(1):
+                u_bg = urljoin(base_url, m_bg.group(1).strip())
+                if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
+                    candidates.append(u_bg)
 
     return candidates
+
+
+def _recollir_urls_liferay_html_brut(raw_html, base_url):
+    """
+    Extreu rutes /documents/... i /image/journal/... directament del codi HTML/JS brut
+    abans de descompondre <script>, per capturar carrusels generats dinàmicament.
+    """
+    if not raw_html:
+        return []
+    html_unescaped = html_lib.unescape(raw_html).replace("\\/", "/")
+    troballes = re.findall(
+        r"""(?:https?://[^"'<>\s\\]+)?(?:/documents/\d+/\d+/[^"'<>\s\\]+|/image/journal/article\?[^"'<>\s\\]+)""",
+        html_unescaped,
+        flags=re.IGNORECASE,
+    )
+    candidates = []
+    for raw_u in troballes:
+        u_abs = urljoin(base_url, raw_u.strip())
+        low = u_abs.lower()
+        if any(p in low for p in PARAULES_IMATGE_IGNORAR):
+            continue
+        if low.split("?")[0].endswith((".pdf", ".doc", ".docx", ".zip", ".mp3", ".mp4", ".css", ".js")):
+            continue
+        candidates.append(u_abs)
+    return list(dict.fromkeys(candidates))
 
 
 def llegir_enllac_nota_premsa(url):
@@ -1010,13 +1078,16 @@ def llegir_enllac_nota_premsa(url):
             print(f"  [ENLLAÇ PDF] Extret: {len(txt_pdf)} caràcters | Imatges: {len(imgs_pdf)}")
             return txt_pdf[:16000], imgs_pdf
 
-        soup = BeautifulSoup(r.text, "html.parser")
+        raw_html = r.text
+        urls_brut_liferay = _recollir_urls_liferay_html_brut(raw_html, url)
+
+        soup = BeautifulSoup(raw_html, "html.parser")
         imatges_web = []
         vistos_hash = set()
         urls_provades = set()
 
         def afegir_si_valida(img_url, origen):
-            if not img_url or img_url in urls_provades or len(imatges_web) >= 5:
+            if not img_url or img_url in urls_provades or len(imatges_web) >= 6:
                 return
             urls_provades.add(img_url)
             img_ok = _descarregar_imatge_url(img_url, referer=url, mode_lectura=False)
@@ -1043,14 +1114,22 @@ def llegir_enllac_nota_premsa(url):
 
         contenidor = _localitzar_contenidor_article(soup, url)
 
-        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:10]:
+        # 1) Cercar dins el contenidor de la notícia (amb prioritat per a carrusels/galeries)
+        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:12]:
             afegir_si_valida(u, "IMG WEB article")
 
+        # 2) Cercar a tot el cos net de la pàgina
         cos_general = soup.body or soup
         if not imatges_web and contenidor is not cos_general:
-            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:12]:
+            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:14]:
                 afegir_si_valida(u, "IMG WEB pàgina")
 
+        # 3) Cercar rutes /documents/... del carrusel extretes de l'HTML/JS brut
+        if not imatges_web and urls_brut_liferay:
+            for u in urls_brut_liferay[:14]:
+                afegir_si_valida(u, "IMG WEB carrusel")
+
+        # 4) Només com a darrer recurs si no hi ha cap foto real a la pàgina, usar og:image / twitter:image
         if not imatges_web:
             for u_meta in meta_urls:
                 afegir_si_valida(u_meta, "IMG WEB meta")
@@ -1183,8 +1262,8 @@ def parsejar_correu(raw_bytes):
                 or not filename
                 or re.match(r"^image\d+\.(png|jpe?g|gif)$", filename_low)
             )
-            img_lec = validar_imatge(payload, filename, mode_lectura=True)
-            img_por = validar_imatge(payload, filename, mode_lectura=False)
+            img_lec = validar_imatge(payload, filename, mode_lectura=True, es_inline_email=es_inline_plantilla)
+            img_por = validar_imatge(payload, filename, mode_lectura=False, es_inline_email=es_inline_plantilla)
 
             if img_lec:
                 if es_inline_plantilla:
@@ -1212,8 +1291,7 @@ def parsejar_correu(raw_bytes):
     textos_web = []
     imatges_web = []
     for u in enllacos:
-        parsed_u = urlparse(u)
-        if parsed_u.path in ("", "/") and not parsed_u.query:
+        if _es_url_index_generic(u):
             continue
         print(f"  Llegint enllaç extern del correu: {u}")
         txt_web, imgs_web = llegir_enllac_nota_premsa(u)
@@ -1268,7 +1346,7 @@ def parsejar_correu(raw_bytes):
         "adjunts_raw": "\n\n".join(adjunts_raw),
         "adjunts_text": "\n\n".join(adjunts_text),
         "textos_web": "\n\n".join(textos_web)[:22000],
-        "enllacos": enllacos,
+        "enllacos": [u for u in enllacos if not _es_url_index_generic(u)],
         "imatges": imatges_finals,
         "imatges_lectura": imatges_lectura_finals,
         "pdfs_escanejats": pdfs_escanejats[:1],
@@ -1438,7 +1516,7 @@ Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallor
 {entrades_wp_str}
 
 - **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet o comunicat ja publicat** sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa o un recordatori sense dades noves).
-- **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, certamen o polèmica ja tractat anteriorment a UEP! Mallorca (per exemple: un comunicat del jurat, una contestació institucional, l'anunci de guanyadors o canvis de programació).
+- **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, certamen o polèmica ja tractat anteriorment a UEP! Mallorca.
 
 Descarta (`"es_noticia_cultural_mallorca": false`) si (llevat que sigui correu de l'editor):
 - És una notícia embargada (`"es_embargada": true`).
@@ -1474,7 +1552,6 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
     )
     dades = _parsejar_json_segur(resp.text)
 
-    # Garantia absoluta de publicació si el correu prové de l'editor (hola@salseoapp.com)
     if es_editor:
         dades["es_embargada"] = False
         dades["es_noticia_cultural_mallorca"] = True
