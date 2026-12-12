@@ -37,7 +37,7 @@ IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 MAX_MIDA_IMATGE_PX = 1200
 MAX_MIDA_IMATGE_LECTURA_PX = 1600
 
-# Remitents verificats del sistema d'edició (es processen primers i es publiquen SÍ O SÍ sense cap filtre)
+# Remitents verificats del sistema d'edició (es processen primers i es publiquen sense cap filtre)
 CORREUS_EDITOR = ("hola@salseoapp.com",)
 DOMINIS_INTERNS_IGNORAR = ("salseoapp.com", "uepmallorca.app")
 
@@ -1591,24 +1591,27 @@ TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUB
 - Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
 - Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
 
-TASCA 1 — FILTRATGE D'ACTES CULTURALS, COMUNICATS I NOVETATS:
-1) **DESCARTA ESTRICTAMENT TOTES LES CONVOCATÒRIES (MOLT IMPORTANT — NO SÓN NOTÍCIES):**
+TASCA 1 — FILTRATGE D'ACTES CULTURALS, LLENGUA CATALANA, COMUNICATS I NOVETATS:
+1) **DEFENSA DE LA LLENGUA CATALANA I REIVINDICACIONS LINGÜÍSTIQUES I CULTURALS (PRIORITAT EDITORIAL — ACCEPTAR I PUBLICAR SEMPRE):**
+   - S'accepten i es publiquen **TOTS** els comunicats, manifestos, mobilitzacions, concentracions, campanyes, resolucions, debats institucionals o accions en defensa de la **llengua catalana**, els drets lingüístics, l'ensenyament en català i la normalització lingüística a Mallorca i les Illes Balears (impulsats per entitats com l'**Obra Cultural Balear - OCB**, **Joves de Mallorca per la Llengua**, **Plataforma per la Llengua**, col·lectius docents, creadors o qualsevol agent social, cultural o institucional).
+   - **ENCARA QUE hi intervinguin partits polítics, institucions o polèmiques parlamentàries/municipals**, si el tema afecta el català, els drets lingüístics o la política cultural, **S'HA D'ACCEPTAR I PUBLICAR** (`"es_noticia_cultural_mallorca": true`, categoria `"cultura"` o la disciplina corresponent). Mai no es descarta una reivindicació lingüística o cultural per tenir dimensió política.
+2) **DESCARTA ESTRICTAMENT LES CONVOCATÒRIES DE PREMSA I L'OBERTURA DE TERMINIS DE SUBVENCIONS:**
    - **Convocatòries de premsa / rodes de premsa / invitacions als mitjans:** Descarta qualsevol correu que sigui una *"Convocatòria de premsa"*, *"Convocatòria als mitjans"*, *"Roda de premsa"*, *"Atenció als mitjans"* o acreditació per a periodistes. Són avisos per als mitjans, NO notícies per als lectors.
-   - **Convocatòries de subvencions, ajudes, beques, residències o obertura de terminis:** Descarta qualsevol *"Convocatòria de..."*, obertura de termini d'inscripció, bases de subvencions, ajudes, residències artístiques o certàmens. Només s'accepten actes culturals/festius per al públic o resolucions/lliuraments de premis ja atorgats.
+   - **Convocatòries de subvencions, ajudes, beques, residències o obertura de terminis:** Descarta qualsevol *"Convocatòria de..."*, obertura de termini d'inscripció, bases de subvencions, ajudes, residències artístiques o certàmens. Només s'accepten actes culturals/festius/reivindicatius per al públic o resolucions/lliuraments de premis ja atorgats.
    - **Convocatòries per a paradistes o muntatge de barres:** Descarta qualsevol inscripció comercial per a mercats, mostres o festes.
-2) ACTES CULTURALS, COMUNICATS DEL SECTOR CULTURAL I FESTES A MALLORCA:
-   - S'accepten els actes culturals i festius dirigits al públic general (concerts, teatre, dansa, exposicions, presentacions de llibres, cinema, xerrades culturals, festes populars, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
+3) ACTES CULTURALS, COMUNICATS DEL SECTOR CULTURAL I FESTES A MALLORCA:
+   - S'accepten els actes culturals, reivindicatius i festius dirigits al públic general (concerts, teatre, dansa, exposicions, presentacions de llibres, cinema, xerrades, diades per la llengua, festes populars, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
    - S'accepten també els **comunicats o posicionaments d'entitats, jurats i associacions culturals de Mallorca** (per exemple, comunicats de jurats de premis com els Ciutat de Palma, associacions d'artistes, comissaris, galeristes, músics, escriptors o gestors culturals de les Illes Balears).
-3) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA:
-   - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe i rellevant amb Mallorca**:
+4) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA O LINGÜÍSTICA:
+   - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe amb Mallorca o amb la defensa del català**:
      * Participació d'artistes, companyies, músics, escriptors, comissaris o creadors mallorquins o residents a Mallorca.
      * Projectes, gires o exposicions impulsats, produïts o patrocinats per institucions o entitats de Mallorca.
-4) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA NACIONAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
-   - Grans premis i gales culturals de referència a Espanya (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, etc.).
-   - Grans festivals o cites culturals de primer nivell estatal (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid, etc.).
-   - Nomenaments, efemèrides o anuncis oficials d'institucions culturals estatals de primer ordre (Acadèmia de Cinema, RAE, SGAE, Ministeri de Cultura, etc.) amb impacte cultural general.
-   - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats sense vinculació mallorquina ni rellevància nacional de primer ordre.
-5) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
+5) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA NACIONAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
+   - Grans premis i gales culturals de referència (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, Premi d'Honor de les Lletres Catalanes, etc.).
+   - Grans festivals o cites culturals de primer nivell (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid, etc.).
+   - Nomenaments, efemèrides o anuncis oficials d'institucions culturals de primer ordre (IEC, Acadèmia de Cinema, RAE, SGAE, Ministeri de Cultura, etc.) amb impacte cultural general.
+   - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats sense vinculació mallorquina, lingüística ni rellevància de primer ordre.
+6) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
    - Publicació o llançament de **llibres concrets** amb títol, autoria i informació editorial (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`) o llançaments musicals (`"musica"`).
 
 CONTROL ESTRICTE DE DUPLICATS VS. ACTUALITZACIONS I NOVES ACCIONS (MOLT IMPORTANT):
@@ -1616,14 +1619,14 @@ Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallor
 {entrades_wp_str}
 
 - **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet o comunicat ja publicat** sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa o un recordatori sense dades noves).
-- **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, certamen o polèmica ja tractat anteriorment a UEP! Mallorca.
+- **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, reivindicació, certamen o polèmica ja tractat anteriorment a UEP! Mallorca.
 
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És una notícia embargada (`"es_embargada": true`).
-- És qualsevol tipus de convocatòria (convocatòria de premsa, roda de premsa, convocatòria de subvencions, beques, ajudes, residències o obertura de terminis).
+- És una convocatòria de premsa, roda de premsa o obertura de terminis de subvencions/beques/paradistes.
 - És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
 - És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors**.
-- Tracta de política partidista, peticions de dimissió entre partits polítics, successos, esports o economia sense relació cultural.
+- Tracta de política partidista **aliena a la cultura i a la llengua catalana** (baralles internes de partits, urbanisme, trànsit, pressupostos generals, successos, esports o economia sense relació amb la cultura ni amb el català).
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
 - No conté informació llegible ni al text ni a cap imatge/PDF adjunt.
 
@@ -1675,6 +1678,7 @@ REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
 - **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
+  * Si la notícia tracta sobre la defensa de la llengua catalana, drets lingüístics o reivindicacions culturals, exposa amb claredat i rigor les demandes, els arguments de les entitats o col·lectius implicats i el context institucional o social, sense diluir-ne el caràcter reivindicatiu amb fórmules burocràtiques.
   * Si el correu és un nou comunicat, rèplica, actualització o nova fase sobre un assumpte cultural ja tractat prèviament, destaca des de la primera frase quin és el **nou fet, posicionament o decisió** que aporta aquest document.
   * Si l'acte se celebra fora de Mallorca i compta amb artistes o institucions de Mallorca, destaca'ls des del primer paràgraf.
   * Si es tracta d'un gran esdeveniment o premi cultural de rellevància nacional o internacional (com ara els Premis Goya, Premis Max, festivals estatals, etc.) sense participació mallorquina directa, enfoca el primer paràgraf directament en el fet noticiable nacional amb rigor periodístic.
