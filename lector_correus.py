@@ -37,8 +37,8 @@ IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 MAX_MIDA_IMATGE_PX = 1200
 MAX_MIDA_IMATGE_LECTURA_PX = 1600
 
-# Remitents verificats de l'editor (es publiquen sempre sense passar pels filtres de descart)
-CORREUS_EDITOR = {"hola@salseoapp.com"}
+# Remitents verificats de l'editor (es processen primers i sense cap filtre de descart)
+CORREUS_EDITOR = ("hola@salseoapp.com",)
 DOMINIS_INTERNS_IGNORAR = ("salseoapp.com", "uepmallorca.app")
 
 # Autors de cròniques (es publiquen íntegrament sense modificar ni una paraula i amb la seva firma)
@@ -113,6 +113,30 @@ SCHEMA_FASE1 = types.Schema(
         "es_embargada",
         "es_noticia_cultural_mallorca",
         "motiu_descart",
+        "categoria_slug",
+        "titol",
+        "frase_clau",
+        "metadescripcio",
+        "etiquetes",
+        "esdeveniment_data_iso",
+        "esdeveniment_hora_iso",
+        "esdeveniment_lloc",
+    ],
+)
+
+SCHEMA_EDITOR = types.Schema(
+    type=types.Type.OBJECT,
+    properties={
+        "categoria_slug": types.Schema(type=types.Type.STRING),
+        "titol": types.Schema(type=types.Type.STRING),
+        "frase_clau": types.Schema(type=types.Type.STRING),
+        "metadescripcio": types.Schema(type=types.Type.STRING),
+        "etiquetes": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
+        "esdeveniment_data_iso": types.Schema(type=types.Type.STRING),
+        "esdeveniment_hora_iso": types.Schema(type=types.Type.STRING),
+        "esdeveniment_lloc": types.Schema(type=types.Type.STRING),
+    },
+    required=[
         "categoria_slug",
         "titol",
         "frase_clau",
@@ -252,8 +276,10 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
 
 def es_correu_editor(*capcaleres):
     for cap in capcaleres:
-        _, adreca = parseaddr(cap or "")
-        if adreca.strip().lower() in CORREUS_EDITOR:
+        if not cap:
+            continue
+        cap_str = str(cap).lower()
+        if any(adreca in cap_str for adreca in CORREUS_EDITOR):
             return True
     return False
 
@@ -635,7 +661,6 @@ def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline
             if ratio > 4.0 or ratio < 0.15:
                 return None
         elif es_inline_email:
-            # Evitar bàners horitzontals de capçalera o signatura institucional dels correus
             if ratio > 2.1 or ratio < 0.35:
                 return None
         else:
@@ -999,7 +1024,6 @@ def _localitzar_contenidor_article(soup, url):
 def _recollir_urls_imatge_zona(zona, base_url):
     candidates = []
 
-    # Prioritzar primer els blocs de carrusel o galeria (com les notícies del Consell de Mallorca)
     carrusels = zona.select(
         "[class*='carousel'], [class*='carrusel'], [class*='slider'], "
         "[class*='swiper'], [class*='galeria'], [class*='gallery'], figure"
@@ -1041,10 +1065,6 @@ def _recollir_urls_imatge_zona(zona, base_url):
 
 
 def _recollir_urls_liferay_html_brut(raw_html, base_url):
-    """
-    Extreu rutes /documents/... i /image/journal/... directament del codi HTML/JS brut
-    abans de descompondre <script>, per capturar carrusels generats dinàmicament.
-    """
     if not raw_html:
         return []
     html_unescaped = html_lib.unescape(raw_html).replace("\\/", "/")
@@ -1114,22 +1134,18 @@ def llegir_enllac_nota_premsa(url):
 
         contenidor = _localitzar_contenidor_article(soup, url)
 
-        # 1) Cercar dins el contenidor de la notícia (amb prioritat per a carrusels/galeries)
         for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:12]:
             afegir_si_valida(u, "IMG WEB article")
 
-        # 2) Cercar a tot el cos net de la pàgina
         cos_general = soup.body or soup
         if not imatges_web and contenidor is not cos_general:
             for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:14]:
                 afegir_si_valida(u, "IMG WEB pàgina")
 
-        # 3) Cercar rutes /documents/... del carrusel extretes de l'HTML/JS brut
         if not imatges_web and urls_brut_liferay:
             for u in urls_brut_liferay[:14]:
                 afegir_si_valida(u, "IMG WEB carrusel")
 
-        # 4) Només com a darrer recurs si no hi ha cap foto real a la pàgina, usar og:image / twitter:image
         if not imatges_web:
             for u_meta in meta_urls:
                 afegir_si_valida(u_meta, "IMG WEB meta")
@@ -1144,19 +1160,20 @@ def llegir_enllac_nota_premsa(url):
         return "", []
 
 
-def parsejar_correu(raw_bytes):
+def parsejar_correu(raw_bytes, forcar_editor=False):
     msg = email.message_from_bytes(raw_bytes)
     assumpte = decodificar_capcalera(msg.get("Subject"))
     remitent = decodificar_capcalera(msg.get("From"))
     reply_to = decodificar_capcalera(msg.get("Reply-To"))
     sender = decodificar_capcalera(msg.get("Sender"))
-    es_editor = es_correu_editor(remitent, reply_to, sender)
+    return_path = decodificar_capcalera(msg.get("Return-Path"))
+    es_editor = forcar_editor or es_correu_editor(remitent, reply_to, sender, return_path)
     web_remitent = extreure_web_del_remitent(remitent)
     data_str = msg.get("Date", "")
     message_id = (msg.get("Message-ID") or "").strip()
 
     if es_editor:
-        print("  [EDITOR VERIFICAT] Correu procedent de hola@salseoapp.com — publicació prioritària garantida.")
+        print("  [EDITOR VERIFICAT — SENSE FILTRES] Correu de hola@salseoapp.com: publicació directa garantida.")
 
     text_pla = []
     text_html = []
@@ -1467,31 +1484,61 @@ Si ja hi és, retorna `"es_noticia_cultural_mallorca": false` i indica-ho a `"mo
     return metadades
 
 
+def _fase1_metadades_editor(material_base, correu):
+    """
+    Ruta directa i sense cap filtre per als correus enviats per l'editor (hola@salseoapp.com).
+    No aplica regles de descart per temàtica, convocatòries ni duplicats: només prepara
+    el titular periodístic, la categoria, les etiquetes, el SEO i els camps ACF.
+    """
+    prompt_editor = """
+Aquest correu prové directament de l'editor d'UEP! Mallorca (`hola@salseoapp.com`).
+És una notícia VERIFICADA i s'ha de publicar directament SENSE aplicar cap criteri de descart.
+Llegeix tot el text, adjunts i imatges/cartells adjunts i genera únicament les metadades editorials i SEO:
+
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic en català de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait.
+- **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
+- **Meta descripció (`"metadescripcio"`):** Màxim 140 caràcters en català incloent la `frase_clau` (2 a 4 paraules).
+- **Categoria (`"categoria_slug"`):** Tria la més adequada d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
+- **Etiquetes (`"etiquetes"`):** Genera entre 4 i 6 etiquetes rellevants en català.
+- **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
+  - PROHIBIT copiar mai la data/hora d'enviament del correu.
+  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
+"""
+    contents = [material_base]
+    _adjuntar_parts_multimodals(contents, correu)
+
+    resp, _ = generar_amb_fallback(
+        MODELS_CLASSIFICACIO,
+        contents,
+        types.GenerateContentConfig(
+            system_instruction=prompt_editor,
+            temperature=0.15,
+            max_output_tokens=4096,
+            response_mime_type="application/json",
+            response_schema=SCHEMA_EDITOR,
+        )
+    )
+    dades = _parsejar_json_segur(resp.text)
+    dades["es_embargada"] = False
+    dades["es_noticia_cultural_mallorca"] = True
+    dades["motiu_descart"] = ""
+    return dades
+
+
 def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp):
     entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
-    es_editor = bool(correu.get("es_editor"))
-
-    instruccio_editor = (
-        """
-PRIORITAT ABSOLUTA — CORREU VERIFICAT DE L'EDITOR (hola@salseoapp.com):
-- Aquest correu prové directament de l'editor d'UEP! Mallorca (`hola@salseoapp.com`).
-- És una notícia VERIFICADA i s'ha de publicar OBLIGATÒRIAMENT (`"es_noticia_cultural_mallorca": true`, `"es_embargada": false`).
-- **NO la descartis sota cap concepte.** Genera directament el titular periodístic, la categoria, les etiquetes, la meta descripció i els camps d'esdeveniment si corresponen.
-"""
-        if es_editor else ""
-    )
 
     prompt_fase1 = f"""
 Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
-{instruccio_editor}
+
 LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
 - Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta** o un fitxer adjunt. Llegeix íntegrament tot el text visible abans de classificar.
 
 TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUBLICAR):
-- Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR** (llevat que sigui un correu directe de l'editor).
+- Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
 - Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
 
-TASCA 1 — FILTRATGE D'ACTES CULTURALS, COMUNICATS I NOVETATS (llevat que sigui un correu verificat de l'editor):
+TASCA 1 — FILTRATGE D'ACTES CULTURALS, COMUNICATS I NOVETATS:
 1) **DESCARTA ESTRICTAMENT TOTES LES CONVOCATÒRIES (MOLT IMPORTANT — NO SÓN NOTÍCIES):**
    - **Convocatòries de premsa / rodes de premsa / invitacions als mitjans:** Descarta qualsevol correu que sigui una *"Convocatòria de premsa"*, *"Convocatòria als mitjans"*, *"Roda de premsa"*, *"Atenció als mitjans"* o acreditació per a periodistes. Són avisos per als mitjans, NO notícies per als lectors.
    - **Convocatòries de subvencions, ajudes, beques, residències o obertura de terminis:** Descarta qualsevol *"Convocatòria de..."*, obertura de termini d'inscripció, bases de subvencions, ajudes, residències artístiques o certàmens. Només s'accepten actes culturals/festius per al públic o resolucions/lliuraments de premis ja atorgats.
@@ -1518,7 +1565,7 @@ Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallor
 - **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet o comunicat ja publicat** sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa o un recordatori sense dades noves).
 - **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, certamen o polèmica ja tractat anteriorment a UEP! Mallorca.
 
-Descarta (`"es_noticia_cultural_mallorca": false`) si (llevat que sigui correu de l'editor):
+Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És una notícia embargada (`"es_embargada": true`).
 - És qualsevol tipus de convocatòria (convocatòria de premsa, roda de premsa, convocatòria de subvencions, beques, ajudes, residències o obertura de terminis).
 - És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
@@ -1551,12 +1598,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
         )
     )
     dades = _parsejar_json_segur(resp.text)
-
-    if es_editor:
-        dades["es_embargada"] = False
-        dades["es_noticia_cultural_mallorca"] = True
-        dades["motiu_descart"] = ""
-    elif dades.get("es_embargada"):
+    if dades.get("es_embargada"):
         dades["es_noticia_cultural_mallorca"] = False
         if not dades.get("motiu_descart"):
             dades["motiu_descart"] = "Notícia embargada (prohibit publicar)"
@@ -1636,7 +1678,17 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     paraules_font = len(re.findall(r"\b\w+\b", bloc_contingut_real))
     te_imatges_lectura = bool(correu.get("imatges_lectura") or correu.get("imatges"))
 
-    if not es_editor and paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
+    # Camí exclusiu i sense cap filtre per als correus de l'editor (hola@salseoapp.com)
+    if es_editor:
+        metadades = _fase1_metadades_editor(material_base, correu)
+        print(f"  [TITULAR EDITOR] {metadades.get('titol', '')}")
+        html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades)
+        num_paraules = comptar_paraules_html(html_article)
+        print(f"  [REDACCIÓ EDITOR] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
+        metadades["contingut_html"] = html_article
+        return metadades
+
+    if paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
         return {
             "es_noticia_cultural_mallorca": False,
             "motiu_descart": f"Contingut insuficient ({paraules_font} paraules; possible enllaç sense text accessible)",
@@ -1892,12 +1944,14 @@ def executar_lector():
     ids_correu = data[0].split()
     print(f"Correus trobats a la bústia en els darrers {DIES_ENRERE_CORREUS} dies: {len(ids_correu)}")
 
-    comptador_nous = 0
+    # Classificar primer les capçaleres per donar prioritat absoluta als correus de hola@salseoapp.com
+    cua_editor = []
+    cua_normals = []
     for num in reversed(ids_correu):
-        if comptador_nous >= MAX_CORREUS_PER_EXECUCIO:
-            break
-
-        _, header_data = mail.fetch(num, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT)])")
+        _, header_data = mail.fetch(
+            num,
+            "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM REPLY-TO SENDER RETURN-PATH)])",
+        )
         if not header_data or not header_data[0]:
             continue
         raw_hdr = header_data[0][1]
@@ -1908,13 +1962,34 @@ def executar_lector():
             continue
 
         assumpte_prev = decodificar_capcalera(msg_hdr.get("Subject"))
-        print(f"\nAnalitzant nou correu: {assumpte_prev}")
+        remitent_prev = decodificar_capcalera(msg_hdr.get("From"))
+        reply_prev = decodificar_capcalera(msg_hdr.get("Reply-To"))
+        sender_prev = decodificar_capcalera(msg_hdr.get("Sender"))
+        rpath_prev = decodificar_capcalera(msg_hdr.get("Return-Path"))
+
+        es_ed = es_correu_editor(remitent_prev, reply_prev, sender_prev, rpath_prev)
+        item_cua = (num, msg_id, assumpte_prev, es_ed)
+        if es_ed:
+            cua_editor.append(item_cua)
+        else:
+            cua_normals.append(item_cua)
+
+    if cua_editor:
+        print(f"Correus prioritaris de l'editor (hola@salseoapp.com) detectats: {len(cua_editor)}")
+
+    # Els correus de l'editor es processen primers sense límit de tanda; la resta fins a MAX_CORREUS_PER_EXECUCIO
+    cua_final = cua_editor + cua_normals[:MAX_CORREUS_PER_EXECUCIO]
+
+    comptador_nous = 0
+    for num, msg_id, assumpte_prev, es_ed in cua_final:
+        etiqueta = "[EDITOR PRIORITARI] " if es_ed else ""
+        print(f"\nAnalitzant nou correu {etiqueta}: {assumpte_prev}")
 
         _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
         if not msg_data or not msg_data[0]:
             continue
 
-        correu = parsejar_correu(msg_data[0][1])
+        correu = parsejar_correu(msg_data[0][1], forcar_editor=es_ed)
         if not correu["message_id"]:
             correu["message_id"] = msg_id
 
