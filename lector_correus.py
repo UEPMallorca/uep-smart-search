@@ -59,7 +59,14 @@ AUTORS_CRONIQUES = [
     },
     {
         "nom_canon": "Antonio Miguel Morales",
-        "alies": ["antonio miguel morales", "antonio m. morales"],
+        "alies": [
+            "antonio miguel morales",
+            "antonio m. morales",
+            "antonio m morales",
+            "antonio morales",
+            "a. m. morales",
+            "a. miguel morales",
+        ],
         "emails": [],
         "nomes_signatura_text": False,
         "wp_user_id": None,
@@ -151,8 +158,6 @@ SCHEMA_EDITOR = types.Schema(
 SCHEMA_CRONICA = types.Schema(
     type=types.Type.OBJECT,
     properties={
-        "es_noticia_cultural_mallorca": types.Schema(type=types.Type.BOOLEAN),
-        "motiu_descart": types.Schema(type=types.Type.STRING),
         "categoria_slug": types.Schema(type=types.Type.STRING),
         "titol": types.Schema(type=types.Type.STRING),
         "frase_clau": types.Schema(type=types.Type.STRING),
@@ -160,8 +165,6 @@ SCHEMA_CRONICA = types.Schema(
         "etiquetes": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
     },
     required=[
-        "es_noticia_cultural_mallorca",
-        "motiu_descart",
         "categoria_slug",
         "titol",
         "frase_clau",
@@ -275,12 +278,35 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
 )
 
 
+def _normalitzar_sense_accents(text):
+    if not text:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", text.lower())
+    return "".join(c for c in nfkd if not unicodedata.combining(c)).strip()
+
+
 def es_correu_editor(*capcaleres):
     for cap in capcaleres:
         if not cap:
             continue
         cap_str = str(cap).lower()
         if any(adreca in cap_str for adreca in CORREUS_EDITOR):
+            return True
+    return False
+
+
+def es_remitent_cronista(remitent_capcalera):
+    nom_remitent, adreca_remitent = parseaddr(remitent_capcalera or "")
+    remitent_norm = _normalitzar_sense_accents(f"{nom_remitent} {adreca_remitent}")
+    adreca_low = adreca_remitent.strip().lower()
+    for autor in AUTORS_CRONIQUES:
+        if autor.get("nomes_signatura_text", False):
+            continue
+        emails_autor = [e.strip().lower() for e in autor.get("emails", [])]
+        if adreca_low and adreca_low in emails_autor:
+            return True
+        alies_norm = [_normalitzar_sense_accents(a) for a in ([autor["nom_canon"]] + autor.get("alies", []))]
+        if any(al and al in remitent_norm for al in alies_norm):
             return True
     return False
 
@@ -328,13 +354,6 @@ def detectar_embargo_premsa(correu):
         if m:
             return m.group(0).strip()
     return ""
-
-
-def _normalitzar_sense_accents(text):
-    if not text:
-        return ""
-    nfkd = unicodedata.normalize("NFKD", text.lower())
-    return "".join(c for c in nfkd if not unicodedata.combining(c)).strip()
 
 
 def normalitzar_toponim_palma(text):
@@ -1486,23 +1505,16 @@ def _adjuntar_parts_multimodals(contents, correu):
 
 def _processar_cronica_integra(correu, autor_cfg, entrades_existents_wp):
     text_original = _obtenir_text_original_cronica(correu)
-    if len(re.findall(r"\b\w+\b", text_original)) < 35 and not correu["pdfs_escanejats"]:
+    if len(re.findall(r"\b\w+\b", text_original)) < 15 and not correu["pdfs_escanejats"]:
         return {
             "es_noticia_cultural_mallorca": False,
             "motiu_descart": f"Crònica de {autor_cfg['nom_canon']} sense text suficient",
         }
 
-    entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
     prompt_seo_cronica = f"""
 Aquest text és una CRÒNICA CULTURAL original escrita per **{autor_cfg['nom_canon']}** per a UEP! Mallorca.
-La teva única tasca és generar les metadades SEO de Yoast i comprovar que no estigui ja publicada.
-NO redactis el cos de l'article ni modifiquis el text de l'autor.
+Es publicarà íntegrament sense modificar el text de l'autor. La teva única tasca és generar les metadades SEO de Yoast:
 
-1. Comprova si aquesta mateixa crònica ja figura en aquest llistat recent d'UEP! Mallorca:
-{entrades_wp_str}
-Si ja hi és, retorna `"es_noticia_cultural_mallorca": false` i indica-ho a `"motiu_descart"`.
-
-2. Si no és duplicada (`"es_noticia_cultural_mallorca": true`), extreu:
 - `"titol"`: Si l'assumpte del correu o la primera línia de la crònica ja és un titular clar de l'obra/espectacle/pel·lícula/concert, respecta'l fidelment (sense paraules com "Crònica:" o "Adjunt" davant, màxim 75 caràcters). Si no n'hi ha, proposa un titular periodístic fidel al text (màxim 65 caràcters).
 - `"categoria_slug"`: Una sola d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - `"frase_clau"`: Paraula o frase clau SEO de 2 a 4 paraules que aparegui al text original (respectant l'idioma en què estigui escrita la crònica).
@@ -1518,23 +1530,42 @@ Si ja hi és, retorna `"es_noticia_cultural_mallorca": false` i indica-ho a `"mo
     for pdf_bytes in correu["pdfs_escanejats"]:
         contents.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
 
-    resp, _ = generar_amb_fallback(
-        MODELS_CLASSIFICACIO,
-        contents,
-        types.GenerateContentConfig(
-            system_instruction=prompt_seo_cronica,
-            temperature=0.1,
-            max_output_tokens=4096,
-            response_mime_type="application/json",
-            response_schema=SCHEMA_CRONICA,
+    try:
+        resp, _ = generar_amb_fallback(
+            MODELS_CLASSIFICACIO,
+            contents,
+            types.GenerateContentConfig(
+                system_instruction=prompt_seo_cronica,
+                temperature=0.1,
+                max_output_tokens=4096,
+                response_mime_type="application/json",
+                response_schema=SCHEMA_CRONICA,
+            )
         )
-    )
-    metadades = _parsejar_json_segur(resp.text)
-
-    if not metadades.get("es_noticia_cultural_mallorca"):
-        return metadades
+        metadades = _parsejar_json_segur(resp.text)
+    except Exception as e:
+        print(f"  [CRÒNICA FALLBACK SEO] Error obtenint metadades ({e}); usant assumpte del correu.")
+        titol_fb = (correu.get("assumpte") or f"Crònica de {autor_cfg['nom_canon']}").strip()[:70]
+        metadades = {
+            "categoria_slug": "cultura",
+            "titol": titol_fb,
+            "frase_clau": titol_fb[:35],
+            "metadescripcio": titol_fb[:135],
+            "etiquetes": [autor_cfg["nom_canon"], "Cultura", "Mallorca"],
+        }
 
     titol_final = (metadades.get("titol") or correu["assumpte"]).strip()
+
+    # Comprovar únicament coincidència exacta de titular per evitar publicar dues vegades la mateixa crònica
+    titol_norm = _normalitzar_sense_accents(titol_final)
+    for ent in entrades_existents_wp:
+        titol_ent = _normalitzar_sense_accents(re.sub(r"^\[\d{4}-\d{2}-\d{2}\]\s*", "", ent).split(" — ")[0])
+        if titol_norm and titol_ent and titol_norm == titol_ent:
+            return {
+                "es_noticia_cultural_mallorca": False,
+                "motiu_descart": f"Crònica '{titol_final}' ja publicada exactament amb aquest titular",
+            }
+
     html_integre = _convertir_cronica_a_html_integre(text_original, titol_entrada=titol_final)
 
     wp_author_id = obtenir_id_usuari_wp(autor_cfg)
@@ -1543,6 +1574,8 @@ Si ja hi és, retorna `"es_noticia_cultural_mallorca": false` i indica-ho a `"mo
     else:
         print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (AVÍS: no s'ha trobat usuari a WordPress; es publicarà amb usuari per defecte)")
 
+    metadades["es_noticia_cultural_mallorca"] = True
+    metadades["es_embargada"] = False
     metadades["es_cronica_integra"] = True
     metadades["autor_nom"] = autor_cfg["nom_canon"]
     metadades["wp_author_id"] = wp_author_id
@@ -2066,30 +2099,35 @@ def executar_lector():
 
             totes_cap = "\n".join(f"{k}: {decodificar_capcalera(v)}" for k, v in msg_hdr.items())
             es_ed = es_correu_editor(totes_cap)
+            es_cron = es_remitent_cronista(decodificar_capcalera(msg_hdr.get("From")))
             assumpte_prev = decodificar_capcalera(msg_hdr.get("Subject"))
 
             if es_ed:
                 if f"PUBLISHED:{msg_id}" in set_ids:
                     continue
-                cua_editor.append((carpeta_neta, num, msg_id, assumpte_prev, True))
+                cua_editor.append((carpeta_neta, num, msg_id, assumpte_prev, True, False))
+            elif es_cron:
+                if f"PUBLISHED_CRONICA:{msg_id}" in set_ids:
+                    continue
+                cua_editor.append((carpeta_neta, num, msg_id, assumpte_prev, False, True))
             elif carpeta_neta == "INBOX":
                 if msg_id in set_ids:
                     continue
-                cua_normals.append((carpeta_neta, num, msg_id, assumpte_prev, False))
+                cua_normals.append((carpeta_neta, num, msg_id, assumpte_prev, False, False))
 
     if cua_editor:
-        print(f"Correus prioritaris del sistema d'edició (hola@salseoapp.com) pendents: {len(cua_editor)}")
+        print(f"Correus prioritaris (editor / cròniques) pendents: {len(cua_editor)}")
 
     cua_final = cua_editor + cua_normals[:MAX_CORREUS_PER_EXECUCIO]
 
     comptador_nous = 0
     carpeta_actual = None
-    for carpeta_neta, num, msg_id, assumpte_prev, es_ed in cua_final:
+    for carpeta_neta, num, msg_id, assumpte_prev, es_ed, es_cron in cua_final:
         if carpeta_neta != carpeta_actual:
             mail.select(f'"{carpeta_neta}"')
             carpeta_actual = carpeta_neta
 
-        etiqueta = f"[EDITOR PRIORITARI - {carpeta_neta}] " if es_ed else ""
+        etiqueta = f"[EDITOR PRIORITARI - {carpeta_neta}] " if es_ed else (f"[CRÒNICA - {carpeta_neta}] " if es_cron else "")
         print(f"\nAnalitzant nou correu {etiqueta}: {assumpte_prev}")
 
         _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
@@ -2110,6 +2148,11 @@ def executar_lector():
                     if pub_key not in ids_processats:
                         ids_processats.append(pub_key)
                     set_ids.add(pub_key)
+                if resultat.get("es_cronica_integra") or es_cron:
+                    cron_key = f"PUBLISHED_CRONICA:{msg_id}"
+                    if cron_key not in ids_processats:
+                        ids_processats.append(cron_key)
+                    set_ids.add(cron_key)
             else:
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
 
