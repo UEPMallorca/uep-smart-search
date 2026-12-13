@@ -30,7 +30,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # --- CONFIGURACIÓ ---
 ESTAT_PUBLICACIO = "publish"
-DIES_ENRERE_CORREUS = 3
+DIES_ENRERE_CORREUS = 5
 FITXER_REGISTRE = "correus_processats.json"
 MAX_CORREUS_PER_EXECUCIO = 20
 IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
@@ -427,13 +427,13 @@ def _peticio_http_externa(url, extra_headers=None, timeout=22):
         return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, verify=False)
 
 
-def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=30):
+def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=(20, 45)):
     headers = {"User-Agent": BROWSER_HEADERS["User-Agent"]}
     endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
     ultim_error = None
 
     for endpoint in endpoints:
-        for intent in range(3):
+        for intent in range(4):
             try:
                 files_actual = None
                 if files:
@@ -459,15 +459,60 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
                     continue
                 if r.status_code >= 500:
                     ultim_error = RuntimeError(f"HTTP {r.status_code} a {endpoint}")
-                    time.sleep(4)
+                    time.sleep(4 * (intent + 1))
                     continue
                 return r
             except Exception as e:
                 ultim_error = e
-                time.sleep(3)
+                time.sleep(4 * (intent + 1))
     if ultim_error:
         raise ultim_error
     return None
+
+
+def connectar_imap_segur():
+    ultim_error = None
+    for intent in range(4):
+        try:
+            mail = imaplib.IMAP4_SSL(IMAP_HOST, 993, timeout=30)
+            mail.login(IMAP_USER, IMAP_PASSWORD)
+            return mail
+        except Exception as e:
+            ultim_error = e
+            espera = 10 * (intent + 1)
+            print(f"  Avís connexió IMAP SSL 993 ({intent + 1}/4): {e}. Reintentant en {espera}s...")
+            time.sleep(espera)
+
+    try:
+        print("  Provant connexió alternativa IMAP STARTTLS (port 143)...")
+        mail = imaplib.IMAP4(IMAP_HOST, 143, timeout=30)
+        mail.starttls()
+        mail.login(IMAP_USER, IMAP_PASSWORD)
+        return mail
+    except Exception as e:
+        print(f"  Avís connexió IMAP STARTTLS 143: {e}")
+
+    raise ultim_error or RuntimeError("No s'ha pogut establir connexió amb el servidor IMAP.")
+
+
+def _obtenir_carpetes_revisar(mail):
+    carpetes = ["INBOX"]
+    try:
+        status, llista = mail.list()
+        if status == "OK" and llista:
+            for item in llista:
+                if not item:
+                    continue
+                linia = item.decode("utf-8", errors="replace") if isinstance(item, bytes) else str(item)
+                m = re.search(r'"([^"]+)"\s*$', linia)
+                nom_carpeta = (m.group(1) if m else linia.split()[-1]).strip('"')
+                low = nom_carpeta.lower()
+                if any(k in low for k in ("spam", "junk", "no deseado", "correu brossa")):
+                    if nom_carpeta not in carpetes:
+                        carpetes.append(nom_carpeta)
+    except Exception:
+        pass
+    return carpetes
 
 
 def decodificar_capcalera(valor):
@@ -506,7 +551,7 @@ def obtenir_entrades_recents_wp():
     entrades = []
     try:
         for estat in ("publish", "draft"):
-            r = peticio_wp("GET", "/posts", params={"per_page": 45, "status": estat}, timeout=20)
+            r = peticio_wp("GET", "/posts", params={"per_page": 45, "status": estat}, timeout=(20, 40))
             if r is not None and r.status_code == 200:
                 for p in r.json():
                     data_pub = (p.get("date") or "")[:10]
@@ -518,7 +563,7 @@ def obtenir_entrades_recents_wp():
                         prefix_data = f"[{data_pub}] " if data_pub else ""
                         entrades.append(f"{prefix_data}{t} — {exc[:240]}")
     except Exception as e:
-        print(f"Avís obtenint entrades recents de WP: {e}")
+        print(f"Avís obtenint entrades recents de WP (continuant igualment): {e}")
     return entrades
 
 
@@ -531,9 +576,9 @@ def obtenir_id_usuari_wp(autor_cfg):
 
     usuaris_trobats = []
     try:
-        r = peticio_wp("GET", "/users", params={"per_page": 100, "context": "edit"}, timeout=15)
+        r = peticio_wp("GET", "/users", params={"per_page": 100, "context": "edit"}, timeout=(15, 30))
         if r is None or r.status_code != 200:
-            r = peticio_wp("GET", "/users", params={"per_page": 100}, timeout=15)
+            r = peticio_wp("GET", "/users", params={"per_page": 100}, timeout=(15, 30))
         if r is not None and r.status_code == 200:
             usuaris_trobats = r.json()
     except Exception as e:
@@ -1770,7 +1815,7 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt):
         "/media",
         files=(nom_fitxer, imatge_dict["bytes"], imatge_dict["mime"]),
         data_form={"title": titol_alt, "alt_text": titol_alt},
-        timeout=35,
+        timeout=(20, 45),
     )
     if r is not None and r.status_code in (200, 201):
         dades_media = r.json()
@@ -1786,7 +1831,7 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt):
 def obtenir_id_categoria_wp(slug):
     for candidat in (slug, "cultura", "altres"):
         try:
-            r = peticio_wp("GET", "/categories", params={"slug": candidat}, timeout=15)
+            r = peticio_wp("GET", "/categories", params={"slug": candidat}, timeout=(15, 30))
             if r is not None and r.status_code == 200 and r.json():
                 return [r.json()[0]["id"]]
         except Exception:
@@ -1800,13 +1845,13 @@ def obtenir_o_crear_etiquetes(llista_noms):
         nom_net = normalitzar_toponim_palma(nom.strip())
         if not nom_net:
             continue
-        r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=15)
+        r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=(15, 30))
         if r is not None and r.status_code == 200:
             coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
             if coincidencies:
                 ids.append(coincidencies[0]["id"])
                 continue
-        r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=15)
+        r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=(15, 30))
         if r_create is not None and r_create.status_code in (200, 201):
             ids.append(r_create.json()["id"])
     return ids
@@ -1840,7 +1885,7 @@ def vincular_imatge_a_post(post_id, media_id):
         return False
     media_int = int(media_id)
     try:
-        peticio_wp("POST", f"/media/{media_int}", json_data={"post": int(post_id)}, timeout=15)
+        peticio_wp("POST", f"/media/{media_int}", json_data={"post": int(post_id)}, timeout=(15, 30))
     except Exception:
         pass
 
@@ -1852,7 +1897,7 @@ def vincular_imatge_a_post(post_id, media_id):
             "featured_media": media_int,
             "meta": {"_thumbnail_id": str(media_int)},
         },
-        timeout=25,
+        timeout=(20, 40),
     )
     if r is not None and r.status_code == 200 and r.json().get("featured_media") == media_int:
         return True
@@ -1935,7 +1980,7 @@ def crear_entrada_wordpress(article, imatges_correu):
     if media_id_principal:
         payload["featured_media"] = int(media_id_principal)
 
-    resp = peticio_wp("POST", "/posts", json_data=payload, timeout=30)
+    resp = peticio_wp("POST", "/posts", json_data=payload, timeout=(20, 45))
     resp.raise_for_status()
     dades = resp.json()
     post_id = dades.get("id")
@@ -1947,7 +1992,7 @@ def crear_entrada_wordpress(article, imatges_correu):
             print(f"  -> Vinculació portada post {post_id} (ID {media_id_principal}): {'OK' if ok else 'Revisar'}")
         else:
             try:
-                peticio_wp("POST", f"/media/{int(media_id_principal)}", json_data={"post": int(post_id)}, timeout=15)
+                peticio_wp("POST", f"/media/{int(media_id_principal)}", json_data={"post": int(post_id)}, timeout=(15, 30))
             except Exception:
                 pass
 
@@ -1961,7 +2006,7 @@ def crear_entrada_wordpress(article, imatges_correu):
             update_pub["author"] = int(wp_author_id)
         if media_id_principal:
             update_pub["featured_media"] = int(media_id_principal)
-        r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=25)
+        r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=(20, 45))
         if r_pub is not None and r_pub.status_code == 200:
             dades = r_pub.json()
             featured_actual = dades.get("featured_media") or featured_actual
@@ -1984,43 +2029,53 @@ def executar_lector():
     data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
     print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de} (ignorar_registre={IGNORAR_REGISTRE})...")
 
-    mail = imaplib.IMAP4_SSL(IMAP_HOST, 993)
-    mail.login(IMAP_USER, IMAP_PASSWORD)
-    mail.select("INBOX")
+    mail = connectar_imap_segur()
+    carpetes_revisar = _obtenir_carpetes_revisar(mail)
 
-    status, data = mail.search(None, f'(SINCE "{data_des_de}")')
-    if status != "OK" or not data or not data[0]:
-        print("No s'han trobat correus recents.")
-        mail.logout()
-        return
-
-    ids_correu = data[0].split()
-    print(f"Correus trobats a la bústia en els darrers {DIES_ENRERE_CORREUS} dies: {len(ids_correu)}")
-
-    # Inspeccionar TOTES les capçaleres per donar prioritat absoluta als correus de hola@salseoapp.com
     cua_editor = []
     cua_normals = []
-    for num in reversed(ids_correu):
-        _, header_data = mail.fetch(num, "(BODY.PEEK[HEADER])")
-        if not header_data or not header_data[0]:
+    vistos_cua = set()
+
+    for carpeta in carpetes_revisar:
+        carpeta_neta = carpeta.strip('"')
+        try:
+            st_sel, _ = mail.select(f'"{carpeta_neta}"')
+            if st_sel != "OK":
+                continue
+        except Exception:
             continue
-        raw_hdr = header_data[0][1]
-        msg_hdr = email.message_from_bytes(raw_hdr)
-        msg_id = (msg_hdr.get("Message-ID") or f"uid-{num.decode()}").strip()
 
-        totes_cap = "\n".join(f"{k}: {decodificar_capcalera(v)}" for k, v in msg_hdr.items())
-        es_ed = es_correu_editor(totes_cap)
-        assumpte_prev = decodificar_capcalera(msg_hdr.get("Subject"))
+        status, data = mail.search(None, f'(SINCE "{data_des_de}")')
+        if status != "OK" or not data or not data[0]:
+            continue
 
-        # Els correus de hola@salseoapp.com només s'ometen si ja consten com a PUBLICATS
-        if es_ed:
-            if f"PUBLISHED:{msg_id}" in set_ids:
+        ids_correu = data[0].split()
+        if carpeta_neta == "INBOX":
+            print(f"Correus trobats a INBOX en els darrers {DIES_ENRERE_CORREUS} dies: {len(ids_correu)}")
+
+        for num in reversed(ids_correu):
+            _, header_data = mail.fetch(num, "(BODY.PEEK[HEADER])")
+            if not header_data or not header_data[0]:
                 continue
-            cua_editor.append((num, msg_id, assumpte_prev, True))
-        else:
-            if msg_id in set_ids:
+            raw_hdr = header_data[0][1]
+            msg_hdr = email.message_from_bytes(raw_hdr)
+            msg_id = (msg_hdr.get("Message-ID") or f"uid-{carpeta_neta}-{num.decode()}").strip()
+            if msg_id in vistos_cua:
                 continue
-            cua_normals.append((num, msg_id, assumpte_prev, False))
+            vistos_cua.add(msg_id)
+
+            totes_cap = "\n".join(f"{k}: {decodificar_capcalera(v)}" for k, v in msg_hdr.items())
+            es_ed = es_correu_editor(totes_cap)
+            assumpte_prev = decodificar_capcalera(msg_hdr.get("Subject"))
+
+            if es_ed:
+                if f"PUBLISHED:{msg_id}" in set_ids:
+                    continue
+                cua_editor.append((carpeta_neta, num, msg_id, assumpte_prev, True))
+            elif carpeta_neta == "INBOX":
+                if msg_id in set_ids:
+                    continue
+                cua_normals.append((carpeta_neta, num, msg_id, assumpte_prev, False))
 
     if cua_editor:
         print(f"Correus prioritaris del sistema d'edició (hola@salseoapp.com) pendents: {len(cua_editor)}")
@@ -2028,8 +2083,13 @@ def executar_lector():
     cua_final = cua_editor + cua_normals[:MAX_CORREUS_PER_EXECUCIO]
 
     comptador_nous = 0
-    for num, msg_id, assumpte_prev, es_ed in cua_final:
-        etiqueta = "[EDITOR PRIORITARI] " if es_ed else ""
+    carpeta_actual = None
+    for carpeta_neta, num, msg_id, assumpte_prev, es_ed in cua_final:
+        if carpeta_neta != carpeta_actual:
+            mail.select(f'"{carpeta_neta}"')
+            carpeta_actual = carpeta_neta
+
+        etiqueta = f"[EDITOR PRIORITARI - {carpeta_neta}] " if es_ed else ""
         print(f"\nAnalitzant nou correu {etiqueta}: {assumpte_prev}")
 
         _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
