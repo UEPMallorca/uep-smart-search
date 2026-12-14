@@ -179,7 +179,8 @@ DOMINIS_ENLLAC_IGNORAR = (
     "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com",
     "images.acblnk.com", "viewstripo.email", "stripo.email",
     "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com",
-    "salseoapp.com", "uepmallorca.app"
+    "salseoapp.com", "uepmallorca.app",
+    "we.tl", "wetransfer.com", "gofile.me", "gofile.io"
 )
 
 DOMINIS_CORREU_GENERIC = (
@@ -222,7 +223,8 @@ PARAULES_IMATGE_IGNORAR = (
     "escudo", "escut", "banner", "franja", "separador", "divider", "bullet",
     "fletxa", "flecha", "arrow", "marca-consell", "marca_consell", "cunya", "cunyalila",
     "placeholder", "default", "avatar", "spinner", "loading", "qr",
-    "viewstripo.email", "stripo.email", "hero-poster", "home_feature"
+    "viewstripo.email", "stripo.email", "hero-poster", "home_feature",
+    "wetransfer.com", "gofile.me", "gofile.io"
 )
 
 PARAMETRES_RASTREIG = {
@@ -276,6 +278,16 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
         re.IGNORECASE,
     ),
 )
+
+
+def _extreure_bytes_fetch(fetch_data):
+    """Extreu de manera segura els bytes del correu ignorant avisos d'estat IMAP (bytes/int)."""
+    if not fetch_data:
+        return None
+    for item in fetch_data:
+        if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], (bytes, bytearray)):
+            return bytes(item[1])
+    return None
 
 
 def _normalitzar_sense_accents(text):
@@ -1237,6 +1249,8 @@ def llegir_enllac_nota_premsa(url):
 
 
 def parsejar_correu(raw_bytes, forcar_editor=False):
+    if isinstance(raw_bytes, str):
+        raw_bytes = raw_bytes.encode("utf-8", errors="replace")
     msg = email.message_from_bytes(raw_bytes)
     assumpte = decodificar_capcalera(msg.get("Subject"))
     remitent = decodificar_capcalera(msg.get("From"))
@@ -1556,7 +1570,6 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
 
     titol_final = (metadades.get("titol") or correu["assumpte"]).strip()
 
-    # Comprovar únicament coincidència exacta de titular per evitar publicar dues vegades la mateixa crònica
     titol_norm = _normalitzar_sense_accents(titol_final)
     for ent in entrades_existents_wp:
         titol_ent = _normalitzar_sense_accents(re.sub(r"^\[\d{4}-\d{2}-\d{2}\]\s*", "", ent).split(" — ")[0])
@@ -1587,10 +1600,6 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
 
 
 def _processar_correu_editor(material_base, correu, paraules_font):
-    """
-    Processament directe, prioritari i SENSE CAP FILTRE per a correus procedents
-    del sistema d'edició (hola@salseoapp.com). No comprova duplicats ni extensió mínima.
-    """
     prompt_editor = """
 Aquest correu prové directament del sistema d'edició d'UEP! Mallorca (`hola@salseoapp.com`).
 Es publicarà OBLIGATÒRIAMENT sense passar per cap filtre.
@@ -1797,11 +1806,9 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     bloc_contingut_real = f"{correu['cos_text']} {correu['adjunts_text']} {correu['textos_web']}".strip()
     paraules_font = len(re.findall(r"\b\w+\b", bloc_contingut_real))
 
-    # 1) PRIORITAT ABSOLUTA: correus de hola@salseoapp.com (sense cap filtre de lectura, repetició ni cronistes)
     if correu.get("es_editor"):
         return _processar_correu_editor(material_base, correu, paraules_font)
 
-    # 2) Control d'embargament per a la resta de remitents
     motiu_embargo = detectar_embargo_premsa(correu)
     if motiu_embargo:
         return {
@@ -1810,12 +1817,10 @@ def processar_amb_gemini(correu, entrades_existents_wp):
             "motiu_descart": f"Notícia embargada detectada ('{motiu_embargo}') — prohibit publicar",
         }
 
-    # 3) Cròniques externes de col·laboradors
     autor_cronica = detectar_autor_cronica(correu)
     if autor_cronica:
         return _processar_cronica_integra(correu, autor_cronica, entrades_existents_wp)
 
-    # 4) Notes de premsa externes amb filtres editorials
     te_imatges_lectura = bool(correu.get("imatges_lectura") or correu.get("imatges"))
     if paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
         return {
@@ -2088,9 +2093,10 @@ def executar_lector():
 
         for num in reversed(ids_correu):
             _, header_data = mail.fetch(num, "(BODY.PEEK[HEADER])")
-            if not header_data or not header_data[0]:
+            raw_hdr = _extreure_bytes_fetch(header_data)
+            if not raw_hdr:
                 continue
-            raw_hdr = header_data[0][1]
+
             msg_hdr = email.message_from_bytes(raw_hdr)
             msg_id = (msg_hdr.get("Message-ID") or f"uid-{carpeta_neta}-{num.decode()}").strip()
             if msg_id in vistos_cua:
@@ -2131,10 +2137,12 @@ def executar_lector():
         print(f"\nAnalitzant nou correu {etiqueta}: {assumpte_prev}")
 
         _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
-        if not msg_data or not msg_data[0]:
+        raw_msg = _extreure_bytes_fetch(msg_data)
+        if not raw_msg:
+            print(f"  Avís: no s'han pogut obtenir els bytes del correu '{assumpte_prev}'.")
             continue
 
-        correu = parsejar_correu(msg_data[0][1], forcar_editor=es_ed)
+        correu = parsejar_correu(raw_msg, forcar_editor=es_ed)
         if not correu["message_id"]:
             correu["message_id"] = msg_id
 
