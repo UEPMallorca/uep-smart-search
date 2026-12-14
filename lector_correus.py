@@ -15,7 +15,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from email.header import decode_header
 from email.utils import parseaddr
-from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse
+from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse, quote
 from datetime import datetime, timedelta
 import urllib3
 import requests
@@ -213,7 +213,8 @@ TEXTOS_ENLLAC_IGNORAR = (
 TEXTOS_ENLLAC_PRIORITARIS = (
     "ver libro", "veure llibre", "ver selección", "veure selecció",
     "más información", "més informació", "aquí", "nota de prensa", "nota de premsa",
-    "llegir", "leer", "web", "pàgina web", "sitio web", "entrades", "entradas", "notícia", "noticia"
+    "material gràfic", "material gráfico", "llegir", "leer", "web",
+    "pàgina web", "sitio web", "entrades", "entradas", "notícia", "noticia"
 )
 
 PARAULES_IMATGE_IGNORAR = (
@@ -224,8 +225,10 @@ PARAULES_IMATGE_IGNORAR = (
     "fletxa", "flecha", "arrow", "marca-consell", "marca_consell", "cunya", "cunyalila",
     "placeholder", "default", "avatar", "spinner", "loading", "qr",
     "viewstripo.email", "stripo.email", "hero-poster", "home_feature",
-    "wetransfer.com", "gofile.me", "gofile.io"
+    "wetransfer.com", "gofile.me", "gofile.io", "ajuntament-de-palma", "ajuntament_palma"
 )
+
+EXTENSIONS_IMATGE = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
 
 PARAMETRES_RASTREIG = {
     "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
@@ -279,6 +282,12 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
     ),
 )
 
+SOROLL_OLE2_DOC = (
+    "Root Entry", "WordDocument", "SummaryInformation", "DocumentSummaryInformation",
+    "CompObj", "MsoDataStore", "Microsoft Word", "Normal.dot", "Times New Roman",
+    "Calibri", "Word.Document", "HYPERLINK", "MERGEFORMAT", "PAGEREF", "bjbj"
+)
+
 
 def _extreure_bytes_fetch(fetch_data):
     """Extreu de manera segura els bytes del correu ignorant avisos d'estat IMAP (bytes/int)."""
@@ -288,6 +297,30 @@ def _extreure_bytes_fetch(fetch_data):
         if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], (bytes, bytearray)):
             return bytes(item[1])
     return None
+
+
+def _obtenir_nom_fitxer_part(part):
+    """Extreu el nom de fitxer real encara que arribi en capçaleres RFC2231 o Content-Type name."""
+    nom = part.get_filename()
+    if nom:
+        return decodificar_capcalera(nom).strip()
+
+    for header_name, param_name in (("content-disposition", "filename"), ("content-type", "name")):
+        val = part.get_param(param_name, header=header_name)
+        if isinstance(val, tuple) and len(val) >= 3:
+            try:
+                return val[2].encode("latin-1").decode(val[0] or "utf-8", errors="replace").strip()
+            except Exception:
+                return str(val[2]).strip()
+        if val:
+            return decodificar_capcalera(str(val)).strip()
+
+    for hdr in (part.get("Content-Disposition") or "", part.get("Content-Type") or ""):
+        m = re.search(r'(?:filename|name)\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', hdr, flags=re.IGNORECASE)
+        if m:
+            return decodificar_capcalera(m.group(1)).strip()
+
+    return ""
 
 
 def _normalitzar_sense_accents(text):
@@ -721,7 +754,7 @@ def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
 
 
 def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline_email=False, forcar_editor=False):
-    mida_min_bytes = 2 * 1024 if (mode_lectura or forcar_editor) else 8 * 1024
+    mida_min_bytes = 2 * 1024 if (mode_lectura or forcar_editor) else 7 * 1024
     if not dades_bytes or len(dades_bytes) < mida_min_bytes:
         return None
     nom_low = (nom_referencia or "").lower()
@@ -730,7 +763,7 @@ def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline
     try:
         img = Image.open(io.BytesIO(dades_bytes))
         ample_orig, alt_orig = img.size
-        min_w, min_h = (150, 120) if (mode_lectura or forcar_editor) else (240, 180)
+        min_w, min_h = (150, 120) if (mode_lectura or forcar_editor) else (220, 170)
         if ample_orig < min_w or alt_orig < min_h:
             return None
         ratio = ample_orig / float(alt_orig)
@@ -745,7 +778,7 @@ def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline
                 return None
 
         thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
-        min_colors = 3 if (mode_lectura or forcar_editor) else (45 if es_inline_email else 10)
+        min_colors = 3 if (mode_lectura or forcar_editor) else (45 if es_inline_email else 8)
         if thumb_colors is not None and len(thumb_colors) < min_colors:
             return None
 
@@ -893,27 +926,33 @@ def extreure_doc_binari(dades_bytes):
         except Exception:
             pass
 
-    blocs = []
-    for m in re.finditer(rb"(?:[\x20-\x7e\xa0-\xff]\x00|\r\x00|\n\x00|\t\x00){18,}", dades_bytes):
+    # Extreure tant fragments UTF-16LE com CP1252 (els .doc en català/castellà solen anar en CP1252)
+    blocs_utf16 = []
+    for m in re.finditer(rb"(?:[\x20-\x7e\xa0-\xff]\x00|\r\x00|\n\x00|\t\x00){20,}", dades_bytes):
         try:
             frag = m.group(0).decode("utf-16-le", errors="ignore").strip()
-            if len(re.findall(r"[A-Za-zÀ-ÿ]{3,}", frag)) >= 4:
-                if not any(soroll in frag for soroll in ("Microsoft", "Normal.dot", "Times New Roman", "Calibri", "Word.Document", "HYPERLINK")):
-                    blocs.append(frag)
+            paraules = re.findall(r"[A-Za-zÀ-ÿ]{3,}", frag)
+            if len(paraules) >= 5 and " " in frag:
+                if not any(soroll in frag for soroll in SOROLL_OLE2_DOC):
+                    blocs_utf16.append(frag)
         except Exception:
             pass
 
-    if not blocs:
-        for m in re.finditer(rb"[\x20-\x7e\xa0-\xff\r\n\t]{35,}", dades_bytes):
-            try:
-                frag = m.group(0).decode("cp1252", errors="ignore").strip()
-                if len(re.findall(r"[A-Za-zÀ-ÿ]{3,}", frag)) >= 5:
-                    if not any(soroll in frag for soroll in ("Microsoft", "Normal.dot", "Times New Roman", "Calibri", "Word.Document")):
-                        blocs.append(frag)
-            except Exception:
-                pass
+    blocs_cp1252 = []
+    for m in re.finditer(rb"[\x20-\x7e\xa0-\xff\r\n\t]{30,}", dades_bytes):
+        try:
+            frag = m.group(0).decode("cp1252", errors="ignore").strip()
+            paraules = re.findall(r"[A-Za-zÀ-ÿ]{3,}", frag)
+            if len(paraules) >= 6 and " " in frag:
+                if not any(soroll in frag for soroll in SOROLL_OLE2_DOC):
+                    blocs_cp1252.append(frag)
+        except Exception:
+            pass
 
-    return "\n".join(dict.fromkeys(blocs)), []
+    text_utf16 = "\n".join(dict.fromkeys(blocs_utf16))
+    text_cp1252 = "\n".join(dict.fromkeys(blocs_cp1252))
+    text_final = text_cp1252 if len(text_cp1252) >= len(text_utf16) else text_utf16
+    return text_final, []
 
 
 def extreure_pdf_i_imatges(dades_bytes):
@@ -1006,7 +1045,7 @@ def extreure_imatges_html(html_body, forcar_editor=False):
 
     for a_tag in soup.find_all("a", href=True):
         href = a_tag["href"].strip()
-        if href.lower().split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
+        if href.lower().split("?")[0].endswith(EXTENSIONS_IMATGE):
             urls_candidates.append(href)
 
     vistes = set()
@@ -1038,6 +1077,7 @@ def extreure_enllacos_utils(html_body, text_body):
         for a in soup.find_all("a", href=True):
             href = a["href"].strip()
             anchor_txt = a.get_text(" ", strip=True).lower()
+            parent_txt = (a.parent.get_text(" ", strip=True).lower() if a.parent else "")
             if any(t in anchor_txt for t in TEXTOS_ENLLAC_IGNORAR):
                 continue
             if href.startswith(("http://", "https://")):
@@ -1048,7 +1088,7 @@ def extreure_enllacos_utils(html_body, text_body):
                         "/actualitat", "/nota-premsa", "/cultura/", "/node/"
                     )
                 )
-                es_prioritari = any(t in anchor_txt for t in TEXTOS_ENLLAC_PRIORITARIS)
+                es_prioritari = any(t in f"{anchor_txt} {parent_txt[:120]}" for t in TEXTOS_ENLLAC_PRIORITARIS)
                 prioritat = 0 if es_nota_profunda else (1 if es_prioritari else 2)
                 candidates.append((prioritat, href))
     if text_body:
@@ -1100,7 +1140,7 @@ def _localitzar_contenidor_article(soup, url):
 
     for selector in (
         ".node__content", ".field--name-body", ".journal-content-article",
-        ".asset-content", ".entry-content", ".post-content", "article", "main"
+        ".asset-content", ".entry-content", ".post-content", "article", "main", "#main-content"
     ):
         bloc = soup.select_one(selector)
         if bloc and len(bloc.get_text(strip=True)) > 120:
@@ -1114,7 +1154,7 @@ def _recollir_urls_imatge_zona(zona, base_url):
 
     carrusels = zona.select(
         "[class*='carousel'], [class*='carrusel'], [class*='slider'], "
-        "[class*='swiper'], [class*='galeria'], [class*='gallery'], figure"
+        "[class*='swiper'], [class*='slick'], [class*='galeria'], [class*='gallery'], figure"
     )
     zones_ordre = list(carrusels) + [zona]
 
@@ -1134,8 +1174,9 @@ def _recollir_urls_imatge_zona(zona, base_url):
             href = urljoin(base_url, a_tag["href"].strip())
             low = href.lower().split("?")[0]
             if (
-                low.endswith((".jpg", ".jpeg", ".png", ".webp"))
+                low.endswith(EXTENSIONS_IMATGE)
                 or "/documents/" in low
+                or "/o/adaptive-media/" in low
                 or "/image/journal/" in href.lower()
                 or "/sites/default/files/" in low
             ):
@@ -1153,17 +1194,22 @@ def _recollir_urls_imatge_zona(zona, base_url):
 
 
 def _recollir_urls_liferay_html_brut(raw_html, base_url):
+    """
+    Extreu rutes de documents i carrusels Liferay (incloent noms amb espais o adaptive-media)
+    abans de descompondre <script>.
+    """
     if not raw_html:
         return []
     html_unescaped = html_lib.unescape(raw_html).replace("\\/", "/")
     troballes = re.findall(
-        r"""(?:https?://[^"'<>\s\\]+)?(?:/documents/\d+/\d+/[^"'<>\s\\]+|/image/journal/article\?[^"'<>\s\\]+)""",
+        r"""(?:https?://[^"'<>\\]+)?(?:/documents/(?:d/[^"'<>\\]+|\d+/\d+/[^"'<>\\]+)|/o/adaptive-media/image/[^"'<>\\]+|/image/journal/article\?[^"'<>\s\\]+)""",
         html_unescaped,
         flags=re.IGNORECASE,
     )
     candidates = []
     for raw_u in troballes:
-        u_abs = urljoin(base_url, raw_u.strip())
+        u_clean = raw_u.strip().replace(" ", "%20")
+        u_abs = urljoin(base_url, u_clean)
         low = u_abs.lower()
         if any(p in low for p in PARAULES_IMATGE_IGNORAR):
             continue
@@ -1194,13 +1240,14 @@ def llegir_enllac_nota_premsa(url):
         vistos_hash = set()
         urls_provades = set()
 
-        def afegir_si_valida(img_url, origen):
-            if not img_url or img_url in urls_provades or len(imatges_web) >= 6:
+        def afegir_si_valida(img_url, origen, prioritat_web=1):
+            if not img_url or img_url in urls_provades or len(imatges_web) >= 8:
                 return
             urls_provades.add(img_url)
             img_ok = _descarregar_imatge_url(img_url, referer=url, mode_lectura=False)
             if img_ok and img_ok["hash"] not in vistos_hash:
                 vistos_hash.add(img_ok["hash"])
+                img_ok["prioritat_web"] = prioritat_web
                 print(f"  [{origen}] Trobada: {img_url[:85]} ({img_ok['ample']}x{img_ok['alt']} px)")
                 imatges_web.append(img_ok)
 
@@ -1215,28 +1262,34 @@ def llegir_enllac_nota_premsa(url):
         for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
             tag.decompose()
         for lateral in soup.select(
-            "[class*='sidebar'], [class*='lateral'], [id*='sidebar'], [class*='social'], "
-            "[class*='related'], [class*='relacionad'], [class*='altres-noticies'], [class*='otras-noticias']"
+            "[class*='header'], [class*='footer'], [class*='navbar'], [class*='menu'], "
+            "[class*='breadcrumb'], [class*='cookie'], [class*='share'], [class*='sidebar'], "
+            "[class*='lateral'], [id*='sidebar'], [class*='social'], [class*='related'], "
+            "[class*='relacionad'], [class*='altres-noticies'], [class*='otras-noticias']"
         ):
             lateral.decompose()
 
         contenidor = _localitzar_contenidor_article(soup, url)
 
-        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:12]:
-            afegir_si_valida(u, "IMG WEB article")
+        # 1) Primer: imatges i carrusels dins l'article (prioritat màxima)
+        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:14]:
+            afegir_si_valida(u, "IMG WEB article", prioritat_web=0)
 
-        cos_general = soup.body or soup
-        if not imatges_web and contenidor is not cos_general:
-            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:14]:
-                afegir_si_valida(u, "IMG WEB pàgina")
-
+        # 2) Segon: rutes /documents/ i /adaptive-media/ del carrusel Liferay (prioritat màxima)
         if not imatges_web and urls_brut_liferay:
-            for u in urls_brut_liferay[:14]:
-                afegir_si_valida(u, "IMG WEB carrusel")
+            for u in urls_brut_liferay[:16]:
+                afegir_si_valida(u, "IMG WEB carrusel", prioritat_web=0)
 
+        # 3) Tercer: altres imatges del cos principal net
+        cos_general = soup.select_one("main, #main-content") or soup.body or soup
+        if not imatges_web and cos_general is not contenidor:
+            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:14]:
+                afegir_si_valida(u, "IMG WEB pàgina", prioritat_web=1)
+
+        # 4) Darrer recurs: og:image / twitter:image
         if not imatges_web:
             for u_meta in meta_urls:
-                afegir_si_valida(u_meta, "IMG WEB meta")
+                afegir_si_valida(u_meta, "IMG WEB meta", prioritat_web=2)
 
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
@@ -1281,13 +1334,14 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         content_type = (part.get_content_type() or "").lower()
         disposition = (part.get("Content-Disposition") or "").lower()
         content_id = (part.get("Content-ID") or "").strip()
-        filename = decodificar_capcalera(part.get_filename() or "")
+        filename = _obtenir_nom_fitxer_part(part)
         filename_low = filename.lower()
         es_attachment = ("attachment" in disposition) or bool(filename)
         payload = part.get_payload(decode=True)
         if not payload:
             continue
 
+        # 1) Cos principal del correu
         if content_type == "text/plain" and not es_attachment:
             charset = part.get_content_charset() or "utf-8"
             text_pla.append(payload.decode(charset, errors="replace"))
@@ -1295,6 +1349,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             charset = part.get_content_charset() or "utf-8"
             text_html.append(payload.decode(charset, errors="replace"))
 
+        # 2) Adjunts PDF
         elif content_type == "application/pdf" or filename_low.endswith(".pdf"):
             txt_pdf, imgs_pdf = extreure_pdf_i_imatges(payload)
             imatges_adjunts.extend(imgs_pdf)
@@ -1306,6 +1361,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 print(f"  [ADJUNT PDF ESCANEJAT] '{filename or 'document.pdf'}' enviat a lectura visual")
                 pdfs_escanejats.append(payload)
 
+        # 3) Adjunts Word modern (.docx)
         elif (
             content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             or filename_low.endswith(".docx")
@@ -1317,6 +1373,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_raw.append(txt_doc.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:16000]}")
 
+        # 4) Adjunts Word antic (.doc)
         elif content_type == "application/msword" or filename_low.endswith(".doc"):
             txt_doc_old, imgs_doc_old = extreure_doc_binari(payload)
             imatges_adjunts.extend(imgs_doc_old)
@@ -1325,6 +1382,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_raw.append(txt_doc_old.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT DOC ({filename or 'document.doc'}) ---\n{txt_doc_old[:16000]}")
 
+        # 5) Adjunts LibreOffice / OpenOffice (.odt)
         elif (
             content_type == "application/vnd.oasis.opendocument.text"
             or filename_low.endswith(".odt")
@@ -1336,6 +1394,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_raw.append(txt_odt.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:16000]}")
 
+        # 6) Adjunts de text enriquit (.rtf)
         elif content_type in ("text/rtf", "application/rtf") or filename_low.endswith(".rtf"):
             txt_rtf = extreure_rtf(payload)
             if txt_rtf.strip():
@@ -1343,6 +1402,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_raw.append(txt_rtf.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT RTF ({filename or 'document.rtf'}) ---\n{txt_rtf[:16000]}")
 
+        # 7) Adjunts de text pla (.txt, .md, .csv)
         elif (
             (content_type == "text/plain" and es_attachment)
             or filename_low.endswith((".txt", ".md", ".csv", ".text"))
@@ -1354,6 +1414,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_raw.append(txt_adj.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT TEXT ({filename or 'nota.txt'}) ---\n{txt_adj[:16000]}")
 
+        # 8) Adjunts HTML (.html, .htm)
         elif (content_type == "text/html" and es_attachment) or filename_low.endswith((".html", ".htm")):
             html_adj = extreure_text_pla_bytes(payload, charset_hint=part.get_content_charset())
             txt_html_adj = BeautifulSoup(html_adj, "html.parser").get_text("\n", strip=True)
@@ -1362,13 +1423,20 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_raw.append(txt_html_adj.strip()[:16000])
                 adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_adj[:16000]}")
 
-        elif content_type.startswith("image/"):
-            es_inline_plantilla = (
+        # 9) Imatges adjuntes (incloent les que arriben com application/octet-stream o inline amb nom real)
+        elif content_type.startswith("image/") or filename_low.endswith(EXTENSIONS_IMATGE):
+            te_nom_real_foto = (
+                bool(filename)
+                and not re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low)
+                and not any(p in filename_low for p in PARAULES_IMATGE_IGNORAR)
+            )
+            es_inline_plantilla = (not te_nom_real_foto) and (
                 "inline" in disposition
                 or bool(content_id)
                 or not filename
-                or re.match(r"^image\d+\.(png|jpe?g|gif)$", filename_low)
+                or bool(re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low))
             )
+
             img_lec = validar_imatge(
                 payload,
                 filename,
@@ -1426,10 +1494,12 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         imatges_html.extend(imgs_h_por)
         imatges_lectura_html.extend(imgs_h_lec)
 
-    criteri_ordre = lambda x: (x.get("nativa_horitzontal", False), x.get("area_orig", x["ample"] * x["alt"]))
-    imatges_adjunts.sort(key=criteri_ordre, reverse=True)
-    imatges_web.sort(key=criteri_ordre, reverse=True)
-    imatges_html.sort(key=criteri_ordre, reverse=True)
+    criteri_adjunts = lambda x: (x.get("nativa_horitzontal", False), x.get("area_orig", x["ample"] * x["alt"]))
+    criteri_web = lambda x: (-x.get("prioritat_web", 1), x.get("nativa_horitzontal", False), x.get("area_orig", x["ample"] * x["alt"]))
+
+    imatges_adjunts.sort(key=criteri_adjunts, reverse=True)
+    imatges_web.sort(key=criteri_web, reverse=True)
+    imatges_html.sort(key=criteri_adjunts, reverse=True)
 
     candidates_ordenades = imatges_adjunts + imatges_web + imatges_html
     uniques = []
@@ -1681,13 +1751,12 @@ TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUB
 TASCA 1 — FILTRATGE D'ACTES CULTURALS, LLENGUA CATALANA, COMUNICATS I NOVETATS:
 1) **DEFENSA DE LA LLENGUA CATALANA I REIVINDICACIONS LINGÜÍSTIQUES I CULTURALS (PRIORITAT EDITORIAL — ACCEPTAR I PUBLICAR SEMPRE):**
    - S'accepten i es publiquen **TOTS** els comunicats, manifestos, mobilitzacions, concentracions, campanyes, resolucions, debats institucionals o accions en defensa de la **llengua catalana**, els drets lingüístics, l'ensenyament en català i la normalització lingüística a Mallorca i les Illes Balears (impulsats per entitats com l'**Obra Cultural Balear - OCB**, **Joves de Mallorca per la Llengua**, **Plataforma per la Llengua**, col·lectius docents, creadors o qualsevol agent social, cultural o institucional).
-   - **ENCARA QUE hi intervinguin partits polítics, institucions o polèmiques parlamentàries/municipals**, si el tema afecta el català, els drets lingüístics o la política cultural, **S'HA D'ACCEPTAR I PUBLICAR** (`"es_noticia_cultural_mallorca": true`, categoria `"cultura"` o la disciplina corresponent). Mai no es descarta una reivindicació lingüística o cultural per tenir dimensió política.
-2) **DESCARTA ESTRICTAMENT LES CONVOCATÒRIES DE PREMSA I L'OBERTURA DE TERMINIS DE SUBVENCIONS:**
-   - **Convocatòries de premsa / rodes de premsa / invitacions als mitjans:** Descarta qualsevol correu que sigui una *"Convocatòria de premsa"*, *"Convocatòria als mitjans"*, *"Roda de premsa"*, *"Atenció als mitjans"* o acreditació per a periodistes. Són avisos per als mitjans, NO notícies per als lectors.
-   - **Convocatòries de subvencions, ajudes, beques, residències o obertura de terminis:** Descarta qualsevol *"Convocatòria de..."*, obertura de termini d'inscripció, bases de subvencions, ajudes, residències artístiques o certàmens. Només s'accepten actes culturals/festius/reivindicatius per al públic o resolucions/lliuraments de premis ja atorgats.
-   - **Convocatòries per a paradistes o muntatge de barres:** Descarta qualsevol inscripció comercial per a mercats, mostres o festes.
-3) ACTES CULTURALS, COMUNICATS DEL SECTOR CULTURAL I FESTES A MALLORCA:
-   - S'accepten els actes culturals, reivindicatius i festius dirigits al públic general (concerts, teatre, dansa, exposicions, presentacions de llibres, cinema, xerrades, diades per la llengua, festes populars, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
+   - **ENCARA QUE hi intervinguin partits polítics, institucions o polèmiques parlamentàries/municipals**, si el tema afecta el català, els drets lingüístics o la política cultural, **S'HA D'ACCEPTAR I PUBLICAR** (`"es_noticia_cultural_mallorca": true`, categoria `"cultura"` o la disciplina corresponent).
+2) **DESCARTA ÚNICAMENT LES CONVOCATÒRIES DE PREMSA I ELS ANUNCIS PURAMENT ADMINISTRATIUS DE SUBVENCIONS:**
+   - **Convocatòries de premsa / rodes de premsa / invitacions als mitjans:** Descarta qualsevol correu que sigui només un avís per a periodistes (*"Convocatòria de premsa"*, *"Convocatòria als mitjans"*, *"Roda de premsa"*, *"Atenció als mitjans"*).
+   - **Anuncis purament administratius de bases o terminis de subvencions:** Descarta un correu si tracta *exclusivament* d'obrir un termini administratiu de subvencions o paradistes. **PERÒ SI** la notícia presenta una publicació, guia didàctica, projecte de museïtzació, programació o activitat cultural i només esmenta de passada unes beques o premis associats, **ACCEPTA-LA I PUBLICA-LA** centrant-te en el projecte cultural.
+3) ACTES CULTURALS, FESTES POPULARS, TELEVISIÓ I COMUNICATS DEL SECTOR CULTURAL A MALLORCA:
+   - S'accepten els actes culturals, festius i televisius dirigits al públic general (concerts, teatre, dansa, exposicions, guies culturals, presentacions de llibres, cinema, acords audiovisuals, festes populars, campanades de Cap d'Any i retransmissions especials d'IB3 als pobles, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
    - S'accepten també els **comunicats o posicionaments d'entitats, jurats i associacions culturals de Mallorca** (per exemple, comunicats de jurats de premis com els Ciutat de Palma, associacions d'artistes, comissaris, galeristes, músics, escriptors o gestors culturals de les Illes Balears).
 4) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA O LINGÜÍSTICA:
    - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe amb Mallorca o amb la defensa del català**:
@@ -1710,7 +1779,7 @@ Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallor
 
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És una notícia embargada (`"es_embargada": true`).
-- És una convocatòria de premsa, roda de premsa o obertura de terminis de subvencions/beques/paradistes.
+- És només una convocatòria de premsa, roda de premsa o tràmit administratiu de paradistes/subvencions sense projecte cultural públic.
 - És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
 - És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors**.
 - Tracta de política partidista **aliena a la cultura i a la llengua catalana** (baralles internes de partits, urbanisme, trànsit, pressupostos generals, successos, esports o economia sense relació amb la cultura ni amb el català).
