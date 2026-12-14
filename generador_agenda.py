@@ -5,16 +5,20 @@ import time
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urljoin, urlparse
+import urllib3
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime, timedelta
 from google import genai
 from google.genai import types
 
-MODELS_CERCA = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash-lite"]
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+MODELS_CERCA = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+MODELS_REDACCIO = ["gemini-2.5-pro", "gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
+WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
 
 BROWSER_HEADERS = {
@@ -287,11 +291,51 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
     ),
 )
 
+_CACHE_CATEGORIES = {}
+
 
 def normalitzar_toponim_palma(text):
     if not text:
         return text
     return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
+
+
+def peticio_wp(metode, ruta, params=None, json_data=None, timeout=(20, 45)):
+    headers = {"User-Agent": BROWSER_HEADERS["User-Agent"]}
+    endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
+    ultim_error = None
+
+    for endpoint in endpoints:
+        for intent in range(4):
+            try:
+                r = requests.request(
+                    method=metode,
+                    url=endpoint,
+                    headers=headers,
+                    params=params,
+                    json=json_data,
+                    auth=WP_AUTH,
+                    timeout=timeout,
+                )
+                if r.status_code == 429:
+                    espera = min(max(int(r.headers.get("Retry-After", 12 * (intent + 1))), 8), 40)
+                    print(f"Avís límit temporal WP (429) a {ruta}. Esperant {espera}s...")
+                    ultim_error = RuntimeError(f"HTTP 429 a {endpoint}")
+                    time.sleep(espera)
+                    continue
+                if r.status_code >= 500:
+                    ultim_error = RuntimeError(f"HTTP {r.status_code} a {endpoint}")
+                    time.sleep(4 * (intent + 1))
+                    continue
+                return r
+            except Exception as e:
+                ultim_error = e
+                espera = 4 * (intent + 1)
+                print(f"Avís connexió WP ({intent + 1}/4) a {ruta}: {e}. Reintentant en {espera}s...")
+                time.sleep(espera)
+    if ultim_error:
+        raise ultim_error
+    return None
 
 
 def generar_amb_fallback(client, models, contents, config):
@@ -369,7 +413,7 @@ def _url_fora_finestra(url, fechas_objetivo):
         return False
 
 
-def _peticio_get_segura(url, timeout=16):
+def _peticio_get_segura(url, timeout=(12, 20)):
     for intent in range(2):
         try:
             try:
@@ -378,14 +422,16 @@ def _peticio_get_segura(url, timeout=16):
                 return requests.get(url, headers=BROWSER_HEADERS, timeout=timeout, allow_redirects=True, verify=False)
         except Exception:
             if intent == 0:
-                time.sleep(1.2)
+                time.sleep(1.5)
             else:
                 raise
 
 
 def extraer_ficha_web(url, max_chars=3200):
+    if not url:
+        return ""
     try:
-        r = _peticio_get_segura(url, timeout=16)
+        r = _peticio_get_segura(url, timeout=(12, 20))
         if r.status_code != 200:
             print(f"Avís HTTP {r.status_code} en {url}")
             return ""
@@ -422,7 +468,7 @@ def _raspar_una_sala_teatre(sala_cfg, fechas_objetivo):
     ignorar = [p.lower() for p in sala_cfg.get("ignorar_url", [])]
 
     try:
-        r = _peticio_get_segura(url_base, timeout=16)
+        r = _peticio_get_segura(url_base, timeout=(12, 20))
         if r.status_code != 200:
             return sala_cfg, ""
 
@@ -475,7 +521,7 @@ def _raspar_una_sala_teatre(sala_cfg, fechas_objetivo):
 def extreure_cartelleres_teatre_directes(fechas_objetivo):
     print(f"Explorant en paral·lel {len(FONTS_DIRECTES_TEATRE)} cartelleres teatrals directes...")
     blocs = []
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    with ThreadPoolExecutor(max_workers=3) as executor:
         futurs = {executor.submit(_raspar_una_sala_teatre, s, fechas_objetivo): s for s in FONTS_DIRECTES_TEATRE}
         for futur in as_completed(futurs):
             sala_cfg, contingut = futur.result()
@@ -590,12 +636,14 @@ def configurar_formato(tipo):
 
 
 def obtenir_id_categoria_wp(slug):
+    if slug in _CACHE_CATEGORIES:
+        return _CACHE_CATEGORIES[slug]
     try:
-        url = f"{WP_BASE_URL}/categories"
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-        r = requests.get(url, headers=headers, params={"slug": slug}, timeout=15)
-        if r.status_code == 200 and r.json():
-            return r.json()[0]["id"]
+        r = peticio_wp("GET", "/categories", params={"slug": slug}, timeout=(15, 30))
+        if r is not None and r.status_code == 200 and r.json():
+            cat_id = r.json()[0]["id"]
+            _CACHE_CATEGORIES[slug] = cat_id
+            return cat_id
     except Exception as e:
         print(f"Avís obtenint ID de categoria '{slug}': {e}")
     return None
@@ -616,26 +664,19 @@ def obtenir_o_crear_etiquetes(llista_noms):
         nom_net = normalitzar_toponim_palma(nom.strip())
         if not nom_net:
             continue
-        r = requests.get(
-            f"{WP_BASE_URL}/tags",
-            params={"search": nom_net},
-            auth=WP_AUTH,
-            timeout=15
-        )
-        if r.status_code == 200:
-            coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
-            if coincidencies:
-                ids.append(coincidencies[0]["id"])
-                continue
-        r_create = requests.post(
-            f"{WP_BASE_URL}/tags",
-            json={"name": nom_net},
-            auth=WP_AUTH,
-            timeout=15
-        )
-        if r_create.status_code in (200, 201):
-            ids.append(r_create.json()["id"])
-    return ids
+        try:
+            r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=(15, 30))
+            if r is not None and r.status_code == 200:
+                coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
+                if coincidencies:
+                    ids.append(coincidencies[0]["id"])
+                    continue
+            r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=(15, 30))
+            if r_create is not None and r_create.status_code in (200, 201):
+                ids.append(r_create.json()["id"])
+        except Exception as e:
+            print(f"Avís gestionant etiqueta '{nom_net}': {e}")
+    return list(dict.fromkeys(ids))
 
 
 def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
@@ -652,10 +693,9 @@ def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
 
     enriquecidos_wp = []
     urls_vistes = set()
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
     for slug, dies_enrere, exigir_data in mapa_categories.get(tipo, []):
-        time.sleep(1)
+        time.sleep(1.5)
         cat_id = obtenir_id_categoria_wp(slug)
         if not cat_id:
             print(f"Avís: no s'ha trobat la categoria WP '{slug}'.")
@@ -668,12 +708,14 @@ def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
             "status": "publish",
             "orderby": "date",
             "order": "desc",
-            "after": data_limit
+            "after": data_limit,
+            "_fields": "id,date,title,content,link",
         }
         try:
-            r = requests.get(f"{WP_BASE_URL}/posts", headers=headers, params=params, timeout=20)
-            if r.status_code != 200:
-                print(f"Avís llegint categoria '{slug}' (status {r.status_code}).")
+            r = peticio_wp("GET", "/posts", params=params, timeout=(20, 40))
+            if r is None or r.status_code != 200:
+                codi = r.status_code if r is not None else "sense resposta"
+                print(f"Avís llegint categoria '{slug}' (status {codi}).")
                 continue
 
             posts = r.json()
@@ -759,9 +801,18 @@ def cargar_eventos_enriquecidos(fechas_objetivo, tipo):
             continue
         if enllac:
             urls_vistes.add(enllac.rstrip("/"))
-        origen = "TAQUILLA (entradas.uepmallorca.app)" if ev.get("tipus") == "entrada" else "NOTÍCIA (uepmallorca.app)"
-        print(f"Llegint [{origen}]: {ev.get('titol')} -> {enllac}")
-        texto_web = extraer_ficha_web(enllac)
+
+        es_taquilla = ev.get("tipus") == "entrada" or "entradas.uepmallorca.app" in enllac
+        origen = "TAQUILLA (entradas.uepmallorca.app)" if es_taquilla else "NOTÍCIA (uepmallorca.app)"
+
+        if es_taquilla:
+            print(f"Llegint [{origen}]: {ev.get('titol')} -> {enllac}")
+            texto_web = extraer_ficha_web(enllac)
+            time.sleep(0.3)
+        else:
+            # Evitar ràfegues de connexions HTTP contra uepmallorca.app; usar el resum ja indexat
+            texto_web = ev.get("resum", "")
+
         enriquecidos.append({
             "origen": origen,
             "titol": ev.get("titol", ""),
@@ -972,9 +1023,9 @@ def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, t
 - BLOC DE LLIBRES RECOMANATS: A més de les presentacions i actes literaris de la setmana, dedica el darrer bloc <h2> (per exemple, "Darreres recomanacions literàries") a destacar els llibres recomanats, novetats o entrevistes recents marcats com a [RECOMANACIÓ LITERÀRIA] al dossier d'UEP! Mallorca, integrant-hi els seus enllaços naturals. No incloguis actes passats dins aquest bloc, només recomanacions de lectura o novetats editorials recents.
 """
     elif tipo == "teatro_semana":
-        extra_bloc = """
+        extra_bloc = f"""
 - RIGOR DE CARTELLERA ESCÈNICA (MOLT IMPORTANT):
-  * Prioritza les fitxes oficials extretes de les [CARTELLERES DIRECTES] dels teatres (Teatre Principal de Palma, Teatre Principal d'Inca, Teatre de Manacor, Auditòrium de Palma, Trui Teatre, Teatre del Mar, teatros municipals de Palma, Auditori d'Alcúdia i Sa Màniga) i les notícies/taquilla d'UEP! Mallorca.
+  * Prioritza les fitxes oficials extretes de les [CARTELLERES DIRECTES] dels teatres (Teatre Principal de Palma, Teatre Principal d'Inca, Teatre de Manacor, Auditòrium de Palma, Trui Teatre, Teatre del Mar, teatres municipals de Palma, Auditori d'Alcúdia i Sa Màniga) i les notícies/taquilla d'UEP! Mallorca.
   * Verifica cada data abans d'escriure: només hi poden figurar funcions compreses estrictament dins dels 7 dies indicats ({dies_permesos}). Descarta qualsevol funció posterior (com estrenes de gener, febrer o març de 2027).
   * Si una fitxa oficial té URL directa del teatre (i no és youthing ni un mitjà de comunicació), pots enllaçar-la de manera natural sobre el nom de la sala o de l'espectacle.
 """
@@ -1046,13 +1097,20 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
 
 def publicar_wordpress(article, tipo, titol_defecte):
     contingut_net = limpiar_y_formatear_html(article["contingut_html"])
-    tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
-    cat_ids = obtenir_categoria_publicacio(tipo)
-    imatge_id = IMATGES_FIXES[tipo]
-
     titol = normalitzar_toponim_palma((article.get("titol") or titol_defecte).strip())
     metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
     frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
+
+    # Còpia de seguretat local abans de pujar a WordPress
+    try:
+        with open("ultima_agenda.html", "w", encoding="utf-8") as f:
+            f.write(f"<h1>{titol}</h1>\n{contingut_net}\n")
+    except Exception:
+        pass
+
+    tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
+    cat_ids = obtenir_categoria_publicacio(tipo)
+    imatge_id = IMATGES_FIXES[tipo]
 
     payload = {
         "title": titol,
@@ -1067,7 +1125,7 @@ def publicar_wordpress(article, tipo, titol_defecte):
             "_yoast_wpseo_metadesc": metadesc,
         },
     }
-    resp = requests.post(f"{WP_BASE_URL}/posts", auth=WP_AUTH, json=payload, timeout=30)
+    resp = peticio_wp("POST", "/posts", json_data=payload, timeout=(20, 45))
     resp.raise_for_status()
     dades = resp.json()
     print(f"Entrada publicada! [{titol}] (tipus={tipo}, imatge={imatge_id}, cats={cat_ids}) ID: {dades.get('id')} -> {dades.get('link')}")
