@@ -15,7 +15,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from email.header import decode_header
 from email.utils import parseaddr
-from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse, quote
+from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse
 from datetime import datetime, timedelta
 import urllib3
 import requests
@@ -81,8 +81,9 @@ AUTORS_CRONIQUES = [
 ]
 # --------------------
 
-MODELS_CLASSIFICACIO = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-3.5-pro", "gemini-3.5-flash-lite"]
+# Flash-Lite filtra i classifica a baix cost; 3.5 Flash redacta les notícies publicables
+MODELS_CLASSIFICACIO = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
@@ -290,7 +291,6 @@ SOROLL_OLE2_DOC = (
 
 
 def _extreure_bytes_fetch(fetch_data):
-    """Extreu de manera segura els bytes del correu ignorant avisos d'estat IMAP (bytes/int)."""
     if not fetch_data:
         return None
     for item in fetch_data:
@@ -300,7 +300,6 @@ def _extreure_bytes_fetch(fetch_data):
 
 
 def _obtenir_nom_fitxer_part(part):
-    """Extreu el nom de fitxer real encara que arribi en capçaleres RFC2231 o Content-Type name."""
     nom = part.get_filename()
     if nom:
         return decodificar_capcalera(nom).strip()
@@ -622,10 +621,10 @@ def obtenir_entrades_recents_wp():
                     t = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
                     exc = BeautifulSoup(p.get("excerpt", {}).get("rendered", ""), "html.parser").get_text(strip=True)
                     if not exc:
-                        exc = BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text(strip=True)[:260]
+                        exc = BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text(strip=True)[:220]
                     if t:
                         prefix_data = f"[{data_pub}] " if data_pub else ""
-                        entrades.append(f"{prefix_data}{t} — {exc[:240]}")
+                        entrades.append(f"{prefix_data}{t} — {exc[:200]}")
     except Exception as e:
         print(f"Avís obtenint entrades recents de WP (continuant igualment): {e}")
     return entrades
@@ -926,7 +925,6 @@ def extreure_doc_binari(dades_bytes):
         except Exception:
             pass
 
-    # Extreure tant fragments UTF-16LE com CP1252 (els .doc en català/castellà solen anar en CP1252)
     blocs_utf16 = []
     for m in re.finditer(rb"(?:[\x20-\x7e\xa0-\xff]\x00|\r\x00|\n\x00|\t\x00){20,}", dades_bytes):
         try:
@@ -1065,7 +1063,7 @@ def extreure_imatges_html(html_body, forcar_editor=False):
             )
             if img_por:
                 imatges_portada.append(img_por)
-        if len(imatges_lectura) >= 4:
+        if len(imatges_lectura) >= 3:
             break
     return imatges_portada, imatges_lectura
 
@@ -1120,7 +1118,7 @@ def extreure_enllacos_utils(html_body, text_body):
             continue
         vistes.add(u_clean)
         netes.append(u_clean)
-    return netes[:4]
+    return netes[:3]
 
 
 def _localitzar_contenidor_article(soup, url):
@@ -1194,10 +1192,6 @@ def _recollir_urls_imatge_zona(zona, base_url):
 
 
 def _recollir_urls_liferay_html_brut(raw_html, base_url):
-    """
-    Extreu rutes de documents i carrusels Liferay (incloent noms amb espais o adaptive-media)
-    abans de descompondre <script>.
-    """
     if not raw_html:
         return []
     html_unescaped = html_lib.unescape(raw_html).replace("\\/", "/")
@@ -1230,7 +1224,7 @@ def llegir_enllac_nota_premsa(url):
         if "application/pdf" in ctype or url.lower().split("?")[0].endswith(".pdf"):
             txt_pdf, imgs_pdf = extreure_pdf_i_imatges(r.content)
             print(f"  [ENLLAÇ PDF] Extret: {len(txt_pdf)} caràcters | Imatges: {len(imgs_pdf)}")
-            return txt_pdf[:16000], imgs_pdf
+            return txt_pdf[:12000], imgs_pdf
 
         raw_html = r.text
         urls_brut_liferay = _recollir_urls_liferay_html_brut(raw_html, url)
@@ -1241,7 +1235,7 @@ def llegir_enllac_nota_premsa(url):
         urls_provades = set()
 
         def afegir_si_valida(img_url, origen, prioritat_web=1):
-            if not img_url or img_url in urls_provades or len(imatges_web) >= 8:
+            if not img_url or img_url in urls_provades or len(imatges_web) >= 5:
                 return
             urls_provades.add(img_url)
             img_ok = _descarregar_imatge_url(img_url, referer=url, mode_lectura=False)
@@ -1271,29 +1265,25 @@ def llegir_enllac_nota_premsa(url):
 
         contenidor = _localitzar_contenidor_article(soup, url)
 
-        # 1) Primer: imatges i carrusels dins l'article (prioritat màxima)
-        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:14]:
+        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:12]:
             afegir_si_valida(u, "IMG WEB article", prioritat_web=0)
 
-        # 2) Segon: rutes /documents/ i /adaptive-media/ del carrusel Liferay (prioritat màxima)
         if not imatges_web and urls_brut_liferay:
-            for u in urls_brut_liferay[:16]:
+            for u in urls_brut_liferay[:14]:
                 afegir_si_valida(u, "IMG WEB carrusel", prioritat_web=0)
 
-        # 3) Tercer: altres imatges del cos principal net
         cos_general = soup.select_one("main, #main-content") or soup.body or soup
         if not imatges_web and cos_general is not contenidor:
-            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:14]:
+            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:12]:
                 afegir_si_valida(u, "IMG WEB pàgina", prioritat_web=1)
 
-        # 4) Darrer recurs: og:image / twitter:image
         if not imatges_web:
             for u_meta in meta_urls:
                 afegir_si_valida(u_meta, "IMG WEB meta", prioritat_web=2)
 
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
-        text_final = "\n".join(linies)[:16000]
+        text_final = "\n".join(linies)[:12000]
         print(f"  [ENLLAÇ] Text extret: {len(text_final)} caràcters | Imatges vàlides: {len(imatges_web)}")
         return text_final, imatges_web
     except Exception as e:
@@ -1341,7 +1331,6 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         if not payload:
             continue
 
-        # 1) Cos principal del correu
         if content_type == "text/plain" and not es_attachment:
             charset = part.get_content_charset() or "utf-8"
             text_pla.append(payload.decode(charset, errors="replace"))
@@ -1349,19 +1338,17 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             charset = part.get_content_charset() or "utf-8"
             text_html.append(payload.decode(charset, errors="replace"))
 
-        # 2) Adjunts PDF
         elif content_type == "application/pdf" or filename_low.endswith(".pdf"):
             txt_pdf, imgs_pdf = extreure_pdf_i_imatges(payload)
             imatges_adjunts.extend(imgs_pdf)
             if len(txt_pdf.strip()) >= 80:
                 print(f"  [ADJUNT PDF] Llegit: '{filename or 'document.pdf'}' ({len(txt_pdf)} caràcters, {len(imgs_pdf)} imatge/s)")
-                adjunts_raw.append(txt_pdf.strip()[:16000])
-                adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf[:16000]}")
+                adjunts_raw.append(txt_pdf.strip()[:12000])
+                adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf[:12000]}")
             else:
                 print(f"  [ADJUNT PDF ESCANEJAT] '{filename or 'document.pdf'}' enviat a lectura visual")
                 pdfs_escanejats.append(payload)
 
-        # 3) Adjunts Word modern (.docx)
         elif (
             content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             or filename_low.endswith(".docx")
@@ -1370,19 +1357,17 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             imatges_adjunts.extend(imgs_doc)
             if txt_doc.strip():
                 print(f"  [ADJUNT DOCX] Llegit: '{filename or 'document.docx'}' ({len(txt_doc)} caràcters, {len(imgs_doc)} imatge/s)")
-                adjunts_raw.append(txt_doc.strip()[:16000])
-                adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:16000]}")
+                adjunts_raw.append(txt_doc.strip()[:12000])
+                adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:12000]}")
 
-        # 4) Adjunts Word antic (.doc)
         elif content_type == "application/msword" or filename_low.endswith(".doc"):
             txt_doc_old, imgs_doc_old = extreure_doc_binari(payload)
             imatges_adjunts.extend(imgs_doc_old)
             if txt_doc_old.strip():
                 print(f"  [ADJUNT DOC] Llegit: '{filename or 'document.doc'}' ({len(txt_doc_old)} caràcters)")
-                adjunts_raw.append(txt_doc_old.strip()[:16000])
-                adjunts_text.append(f"--- ADJUNT DOC ({filename or 'document.doc'}) ---\n{txt_doc_old[:16000]}")
+                adjunts_raw.append(txt_doc_old.strip()[:12000])
+                adjunts_text.append(f"--- ADJUNT DOC ({filename or 'document.doc'}) ---\n{txt_doc_old[:12000]}")
 
-        # 5) Adjunts LibreOffice / OpenOffice (.odt)
         elif (
             content_type == "application/vnd.oasis.opendocument.text"
             or filename_low.endswith(".odt")
@@ -1391,18 +1376,16 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             imatges_adjunts.extend(imgs_odt)
             if txt_odt.strip():
                 print(f"  [ADJUNT ODT] Llegit: '{filename or 'document.odt'}' ({len(txt_odt)} caràcters, {len(imgs_odt)} imatge/s)")
-                adjunts_raw.append(txt_odt.strip()[:16000])
-                adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:16000]}")
+                adjunts_raw.append(txt_odt.strip()[:12000])
+                adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:12000]}")
 
-        # 6) Adjunts de text enriquit (.rtf)
         elif content_type in ("text/rtf", "application/rtf") or filename_low.endswith(".rtf"):
             txt_rtf = extreure_rtf(payload)
             if txt_rtf.strip():
                 print(f"  [ADJUNT RTF] Llegit: '{filename or 'document.rtf'}' ({len(txt_rtf)} caràcters)")
-                adjunts_raw.append(txt_rtf.strip()[:16000])
-                adjunts_text.append(f"--- ADJUNT RTF ({filename or 'document.rtf'}) ---\n{txt_rtf[:16000]}")
+                adjunts_raw.append(txt_rtf.strip()[:12000])
+                adjunts_text.append(f"--- ADJUNT RTF ({filename or 'document.rtf'}) ---\n{txt_rtf[:12000]}")
 
-        # 7) Adjunts de text pla (.txt, .md, .csv)
         elif (
             (content_type == "text/plain" and es_attachment)
             or filename_low.endswith((".txt", ".md", ".csv", ".text"))
@@ -1411,19 +1394,17 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             txt_adj = extreure_text_pla_bytes(payload, charset_hint=charset)
             if txt_adj.strip():
                 print(f"  [ADJUNT TXT] Llegit: '{filename or 'nota.txt'}' ({len(txt_adj)} caràcters)")
-                adjunts_raw.append(txt_adj.strip()[:16000])
-                adjunts_text.append(f"--- ADJUNT TEXT ({filename or 'nota.txt'}) ---\n{txt_adj[:16000]}")
+                adjunts_raw.append(txt_adj.strip()[:12000])
+                adjunts_text.append(f"--- ADJUNT TEXT ({filename or 'nota.txt'}) ---\n{txt_adj[:12000]}")
 
-        # 8) Adjunts HTML (.html, .htm)
         elif (content_type == "text/html" and es_attachment) or filename_low.endswith((".html", ".htm")):
             html_adj = extreure_text_pla_bytes(payload, charset_hint=part.get_content_charset())
             txt_html_adj = BeautifulSoup(html_adj, "html.parser").get_text("\n", strip=True)
             if txt_html_adj.strip():
                 print(f"  [ADJUNT HTML] Llegit: '{filename or 'document.html'}' ({len(txt_html_adj)} caràcters)")
-                adjunts_raw.append(txt_html_adj.strip()[:16000])
-                adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_adj[:16000]}")
+                adjunts_raw.append(txt_html_adj.strip()[:12000])
+                adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_adj[:12000]}")
 
-        # 9) Imatges adjuntes (incloent les que arriben com application/octet-stream o inline amb nom real)
         elif content_type.startswith("image/") or filename_low.endswith(EXTENSIONS_IMATGE):
             te_nom_real_foto = (
                 bool(filename)
@@ -1517,7 +1498,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         if im["hash"] not in vistos_hash_lec:
             vistos_hash_lec.add(im["hash"])
             uniques_lectura.append(im)
-    imatges_lectura_finals = uniques_lectura[:4]
+    imatges_lectura_finals = uniques_lectura[:3]
 
     if imatges_finals:
         print(f"  [IMG DESTACADA] Seleccionada única imatge: {imatges_finals[0]['ample']}x{imatges_finals[0]['alt']} px")
@@ -1531,10 +1512,10 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         "es_editor": es_editor,
         "web_remitent": web_remitent,
         "data": data_str,
-        "cos_text": cos_text[:10000],
+        "cos_text": cos_text[:8000],
         "adjunts_raw": "\n\n".join(adjunts_raw),
         "adjunts_text": "\n\n".join(adjunts_text),
-        "textos_web": "\n\n".join(textos_web)[:22000],
+        "textos_web": "\n\n".join(textos_web)[:15000],
         "enllacos": [u for u in enllacos if not _es_url_index_generic(u)],
         "imatges": imatges_finals,
         "imatges_lectura": imatges_lectura_finals,
@@ -1542,7 +1523,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     }
 
 
-def _construir_material_base(correu):
+def _construir_material_base(correu, incloure_avis_imatges=True):
     enllacos_info = []
     for u in correu.get("enllacos", []):
         enllacos_info.append(f"- Enllaç explícit al correu: {u}")
@@ -1551,7 +1532,7 @@ def _construir_material_base(correu):
     bloc_enllacos = "\n".join(enllacos_info) if enllacos_info else "Cap enllaç extern detectat."
 
     avis_imatges = ""
-    if correu.get("imatges_lectura"):
+    if incloure_avis_imatges and correu.get("imatges_lectura"):
         avis_imatges = (
             f"\n--- IMATGES ADJUNTES PER LLEGIR ({len(correu['imatges_lectura'])}) ---\n"
             "ATENCIÓ: S'adjunten imatges/cartells/comunicats del correu. Llegeix-ne TOT el text visible.\n"
@@ -1569,15 +1550,17 @@ def _construir_material_base(correu):
     ).strip()
 
 
-def _adjuntar_parts_multimodals(contents, correu):
-    imgs_per_llegir = correu.get("imatges_lectura") or correu.get("imatges") or []
-    for im in imgs_per_llegir[:4]:
-        contents.append(
-            types.Part.from_bytes(
-                data=im["bytes"],
-                mime_type=im["mime"],
+def _adjuntar_parts_multimodals(contents, correu, paraules_font=0):
+    # Si ja hi ha text suficient (>= 120 paraules), no enviam les fotos a l'API d'IA per estalviar tokens
+    if paraules_font < 120:
+        imgs_per_llegir = correu.get("imatges_lectura") or correu.get("imatges") or []
+        for im in imgs_per_llegir[:3]:
+            contents.append(
+                types.Part.from_bytes(
+                    data=im["bytes"],
+                    mime_type=im["mime"],
+                )
             )
-        )
     for pdf_bytes in correu.get("pdfs_escanejats", []):
         contents.append(
             types.Part.from_bytes(
@@ -1608,7 +1591,7 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
     material_cronica = (
         f"AUTOR: {autor_cfg['nom_canon']}\n"
         f"ASSUMPTE: {correu['assumpte']}\n\n"
-        f"{text_original[:18000]}"
+        f"{text_original[:15000]}"
     )
     contents = [material_cronica]
     for pdf_bytes in correu["pdfs_escanejats"]:
@@ -1621,7 +1604,7 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
             types.GenerateContentConfig(
                 system_instruction=prompt_seo_cronica,
                 temperature=0.1,
-                max_output_tokens=4096,
+                max_output_tokens=2048,
                 response_mime_type="application/json",
                 response_schema=SCHEMA_CRONICA,
             )
@@ -1685,7 +1668,7 @@ Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades
   - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si el text indica expressament un acte presencial a **MALLORCA**. Si no, deixa'ls buits `""`.
 """
     contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu)
+    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
 
     try:
         resp, _ = generar_amb_fallback(
@@ -1694,7 +1677,7 @@ Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades
             types.GenerateContentConfig(
                 system_instruction=prompt_editor,
                 temperature=0.15,
-                max_output_tokens=4096,
+                max_output_tokens=2048,
                 response_mime_type="application/json",
                 response_schema=SCHEMA_EDITOR,
             )
@@ -1722,7 +1705,7 @@ Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades
     print(f"  [TITULAR EDITOR] {metadades.get('titol', '')}")
 
     try:
-        html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades)
+        html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=paraules_font)
         num_paraules = comptar_paraules_html(html_article)
         print(f"  [REDACCIÓ EDITOR] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
     except Exception as e:
@@ -1735,8 +1718,8 @@ Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades
     return metadades
 
 
-def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp):
-    entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:55])
+def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp, paraules_font=0):
+    entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:35])
 
     prompt_fase1 = f"""
 Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
@@ -1796,7 +1779,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
   - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
 """
     contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu)
+    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
 
     resp, _ = generar_amb_fallback(
         MODELS_CLASSIFICACIO,
@@ -1804,7 +1787,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
         types.GenerateContentConfig(
             system_instruction=prompt_fase1,
             temperature=0.15,
-            max_output_tokens=4096,
+            max_output_tokens=2048,
             response_mime_type="application/json",
             response_schema=SCHEMA_FASE1,
         )
@@ -1817,7 +1800,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
     return dades
 
 
-def _fase2_redactar_article_periodistic(material_base, correu, metadades):
+def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=0):
     titol_ref = metadades.get("titol", "")
     frase_clau = metadades.get("frase_clau", "")
 
@@ -1855,7 +1838,7 @@ ESTRUCTURA HTML NETA:
 Titular periodístic de referència: "{titol_ref}"
 """
     contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu)
+    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
 
     resp, model_usat = generar_amb_fallback(
         MODELS_REDACCIO,
@@ -1863,7 +1846,7 @@ Titular periodístic de referència: "{titol_ref}"
         types.GenerateContentConfig(
             system_instruction=prompt_redaccio,
             temperature=0.25,
-            max_output_tokens=6144,
+            max_output_tokens=4096,
         )
     )
     html_generat = (resp.text or "").strip()
@@ -1871,9 +1854,9 @@ Titular periodístic de referència: "{titol_ref}"
 
 
 def processar_amb_gemini(correu, entrades_existents_wp):
-    material_base = _construir_material_base(correu)
     bloc_contingut_real = f"{correu['cos_text']} {correu['adjunts_text']} {correu['textos_web']}".strip()
     paraules_font = len(re.findall(r"\b\w+\b", bloc_contingut_real))
+    material_base = _construir_material_base(correu, incloure_avis_imatges=(paraules_font < 120))
 
     if correu.get("es_editor"):
         return _processar_correu_editor(material_base, correu, paraules_font)
@@ -1897,13 +1880,13 @@ def processar_amb_gemini(correu, entrades_existents_wp):
             "motiu_descart": f"Contingut insuficient ({paraules_font} paraules; possible enllaç sense text accessible)",
         }
 
-    metadades = _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp)
+    metadades = _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp, paraules_font=paraules_font)
     if metadades.get("es_embargada") or not metadades.get("es_noticia_cultural_mallorca"):
         return metadades
 
     print(f"  [TITULAR PERIODÍSTIC] {metadades.get('titol', '')}")
 
-    html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades)
+    html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=paraules_font)
     num_paraules = comptar_paraules_html(html_article)
     print(f"  [REDACCIÓ] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
 
