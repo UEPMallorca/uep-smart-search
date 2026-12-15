@@ -1,88 +1,21 @@
 import os
 import re
-import io
 import json
 import time
-import shutil
-import subprocess
-import tempfile
-import html as html_lib
-import hashlib
-import zipfile
-import imaplib
-import email
-import unicodedata
-import xml.etree.ElementTree as ET
-from email.header import decode_header
-from email.utils import parseaddr
-from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse
-from datetime import datetime, timedelta
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urljoin, urlparse
 import urllib3
 import requests
 from bs4 import BeautifulSoup
-from pypdf import PdfReader
-from docx import Document
-from PIL import Image, ImageFilter, ImageEnhance
+from datetime import datetime, timedelta
 from google import genai
 from google.genai import types
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# --- CONFIGURACIÓ ---
-ESTAT_PUBLICACIO = "publish"
-DIES_ENRERE_CORREUS = 5
-FITXER_REGISTRE = "correus_processats.json"
-MAX_CORREUS_PER_EXECUCIO = 20
-IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
-MAX_MIDA_IMATGE_PX = 1200
-MAX_MIDA_IMATGE_LECTURA_PX = 1600
-
-# Remitents verificats del sistema d'edició (es processen primers i es publiquen sense cap filtre)
-CORREUS_EDITOR = ("hola@salseoapp.com",)
-DOMINIS_INTERNS_IGNORAR = ("salseoapp.com", "uepmallorca.app")
-
-# Autors de cròniques externes (es publiquen íntegrament sense modificar ni una paraula i amb la seva firma)
-AUTORS_CRONIQUES = [
-    {
-        "nom_canon": "Tino Martínez",
-        "alies": ["tino martínez", "tino martinez"],
-        "emails": [],
-        "nomes_signatura_text": True,
-        "wp_user_id": None,
-    },
-    {
-        "nom_canon": "E. Soriano",
-        "alies": ["e. soriano", "eduard soriano", "e soriano"],
-        "emails": [],
-        "nomes_signatura_text": False,
-        "wp_user_id": None,
-    },
-    {
-        "nom_canon": "Antonio Miguel Morales",
-        "alies": [
-            "antonio miguel morales",
-            "antonio m. morales",
-            "antonio m morales",
-            "antonio morales",
-            "a. m. morales",
-            "a. miguel morales",
-        ],
-        "emails": [],
-        "nomes_signatura_text": False,
-        "wp_user_id": None,
-    },
-    {
-        "nom_canon": "Perico Gual",
-        "alies": ["perico gual", "pere gual"],
-        "emails": [],
-        "nomes_signatura_text": False,
-        "wp_user_id": None,
-    },
-]
-# --------------------
-
-# Flash-Lite filtra i classifica a baix cost; 3.5 Flash redacta les notícies publicables
-MODELS_CLASSIFICACIO = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+# Modelos optimizados: Flash-Lite para búsqueda/extracción y 3.5 Flash para redacción periodística
+MODELS_CERCA = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"]
 MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
@@ -91,177 +24,257 @@ WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "ca-ES,ca;q=0.9,es;q=0.8,en;q=0.7",
-    "Upgrade-Insecure-Requests": "1",
 }
 
-IMAP_HOST = os.environ["IMAP_HOST"]
-IMAP_USER = os.environ["IMAP_USER"]
-IMAP_PASSWORD = os.environ["IMAP_PASSWORD"]
-
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-
-SCHEMA_FASE1 = types.Schema(
-    type=types.Type.OBJECT,
-    properties={
-        "es_embargada": types.Schema(type=types.Type.BOOLEAN),
-        "es_noticia_cultural_mallorca": types.Schema(type=types.Type.BOOLEAN),
-        "motiu_descart": types.Schema(type=types.Type.STRING),
-        "categoria_slug": types.Schema(type=types.Type.STRING),
-        "titol": types.Schema(type=types.Type.STRING),
-        "frase_clau": types.Schema(type=types.Type.STRING),
-        "metadescripcio": types.Schema(type=types.Type.STRING),
-        "etiquetes": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
-        "esdeveniment_data_iso": types.Schema(type=types.Type.STRING),
-        "esdeveniment_hora_iso": types.Schema(type=types.Type.STRING),
-        "esdeveniment_lloc": types.Schema(type=types.Type.STRING),
-    },
-    required=[
-        "es_embargada",
-        "es_noticia_cultural_mallorca",
-        "motiu_descart",
-        "categoria_slug",
-        "titol",
-        "frase_clau",
-        "metadescripcio",
-        "etiquetes",
-        "esdeveniment_data_iso",
-        "esdeveniment_hora_iso",
-        "esdeveniment_lloc",
-    ],
-)
-
-SCHEMA_EDITOR = types.Schema(
-    type=types.Type.OBJECT,
-    properties={
-        "categoria_slug": types.Schema(type=types.Type.STRING),
-        "titol": types.Schema(type=types.Type.STRING),
-        "frase_clau": types.Schema(type=types.Type.STRING),
-        "metadescripcio": types.Schema(type=types.Type.STRING),
-        "etiquetes": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
-        "esdeveniment_data_iso": types.Schema(type=types.Type.STRING),
-        "esdeveniment_hora_iso": types.Schema(type=types.Type.STRING),
-        "esdeveniment_lloc": types.Schema(type=types.Type.STRING),
-    },
-    required=[
-        "categoria_slug",
-        "titol",
-        "frase_clau",
-        "metadescripcio",
-        "etiquetes",
-        "esdeveniment_data_iso",
-        "esdeveniment_hora_iso",
-        "esdeveniment_lloc",
-    ],
-)
-
-SCHEMA_CRONICA = types.Schema(
-    type=types.Type.OBJECT,
-    properties={
-        "categoria_slug": types.Schema(type=types.Type.STRING),
-        "titol": types.Schema(type=types.Type.STRING),
-        "frase_clau": types.Schema(type=types.Type.STRING),
-        "metadescripcio": types.Schema(type=types.Type.STRING),
-        "etiquetes": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
-    },
-    required=[
-        "categoria_slug",
-        "titol",
-        "frase_clau",
-        "metadescripcio",
-        "etiquetes",
-    ],
-)
-
-DOMINIS_ENLLAC_IGNORAR = (
-    "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
-    "youtu.be", "tiktok.com", "linkedin.com", "whatsapp.com", "t.me",
-    "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com",
-    "images.acblnk.com", "viewstripo.email", "stripo.email",
-    "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com",
-    "salseoapp.com", "uepmallorca.app",
-    "we.tl", "wetransfer.com", "gofile.me", "gofile.io"
-)
-
-DOMINIS_CORREU_GENERIC = (
-    "gmail.com", "googlemail.com", "hotmail.com", "hotmail.es", "outlook.com",
-    "outlook.es", "live.com", "msn.com", "yahoo.com", "yahoo.es", "icloud.com",
-    "me.com", "mac.com", "telefonica.net", "ono.com", "orange.es", "vodafone.es",
-    "movistar.es", "proton.me", "protonmail.com", "gmx.es", "gmx.com", "aol.com", "zoho.com"
-)
-
-PARAULES_ENLLAC_IGNORAR = (
-    "unsubscribe", "baixa", "baja", "privacidad", "privacitat", "privacy",
-    "cookies", "aviso-legal", "avis-legal", "legal", "gestionar-suscripcion",
-    "proteccion-datos", "proteccio-dades", "webversion", "view-email",
-    "ver-online", "browser", "mirror", "preferencias", "suscripcion",
-    "seu-electronica", "sede-electronica", "/newform/", "/profile/"
-)
-
-RUTES_INDEX_GENERIQUES = {
-    "noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura",
-    "espectacles", "programacio", "programacion", "calendari", "calendario",
-    "esdeveniments", "eventos", "sala-de-premsa", "sala-de-prensa", "premsa", "prensa"
+IMATGES_FIXES = {
+    "sabado": 74212,
+    "domingo": 74213,
+    "conciertos_semana": 74214,
+    "teatro_semana": 74215,
+    "exposiciones_semana": 74216,
+    "literatura_semana": 74217,
+    "suplement_diumenge": 74224,
 }
 
-TEXTOS_ENLLAC_IGNORAR = (
-    "haz clic aquí", "clic aquí", "fes clic aquí", "ver en el navegador",
-    "veure al navegador", "versión web", "versió web", "darse de baja",
-    "donar-se de baixa", "política de privacidad", "aviso legal"
-)
-
-TEXTOS_ENLLAC_PRIORITARIS = (
-    "ver libro", "veure llibre", "ver selección", "veure selecció",
-    "más información", "més informació", "aquí", "nota de prensa", "nota de premsa",
-    "material gràfic", "material gráfico", "llegir", "leer", "web",
-    "pàgina web", "sitio web", "entrades", "entradas", "notícia", "noticia"
-)
-
-PARAULES_IMATGE_IGNORAR = (
-    "logo", "icon", "icono", "favicon", "facebook", "instagram", "twitter", "youtube",
-    "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
-    "footer", "header", "capcalera", "cabecera", "pie-de-pagina", "peu-de-pagina",
-    "escudo", "escut", "banner", "franja", "separador", "divider", "bullet",
-    "fletxa", "flecha", "arrow", "marca-consell", "marca_consell", "cunya", "cunyalila",
-    "placeholder", "default", "avatar", "spinner", "loading", "qr",
-    "viewstripo.email", "stripo.email", "hero-poster", "home_feature",
-    "wetransfer.com", "gofile.me", "gofile.io", "ajuntament-de-palma", "ajuntament_palma"
-)
-
-EXTENSIONS_IMATGE = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
-
-PARAMETRES_RASTREIG = {
-    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
-    "mc_cid", "mc_eid", "fbclid", "gclid", "_hsenc", "_hsmi"
+CATEGORIES_SLUGS = {
+    "sabado": ["agenda", "altres", "cultura"],
+    "domingo": ["agenda", "altres", "cultura"],
+    "conciertos_semana": ["musica"],
+    "teatro_semana": ["teatre"],
+    "exposiciones_semana": ["exposicions"],
+    "literatura_semana": ["literatura"],
+    "suplement_diumenge": ["cultura", "agenda", "altres"],
 }
 
-PATRONS_EMBARGAMENT_PREMSA = (
-    re.compile(
-        r"\b(?:not[ií]cia|nota(?:\s+de\s+pre(?:msa|nsa))?|informaci[oó]n?|comunicat|comunicado|contingut|contenido|material)\s+embargad[ao]s?\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\bembargad[ao]s?\s+(?:fins|hasta|until)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:sota|bajo|under)\s+embarg(?:ament|o)?\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\bembargo\s+(?:de\s+pre(?:msa|nsa)|informativo|informatiu|editorial)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:prohibit|prohibida|no)\s+(?:la\s+seva\s+)?(?:publicaci[oó]n?|difusi[oó]n?|publicar|difondre|difundir)\s+(?:fins|hasta|abans|antes)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"^\s*(?:\[?\s*embargad[ao]\s*\]?)\s*[:\-!]",
-        re.IGNORECASE | re.MULTILINE,
-    ),
-)
+PALABRAS_EXCLUIDAS = [
+    "eivissa", "ibiza", "formentera", "menorca",
+    "maó", "mahón", "mahon", "ciutadella", "alaior", "es mercadal",
+    "ferreries", "sant lluís", "sant lluis", "es castell", "es migjorn",
+    "sant antoni de portmany", "santa eulària", "santa eularia",
+    "sant josep de sa talaia", "sant joan de labritja"
+]
+
+TITULOS_IGNORAR = [
+    "agenda cultural", "concerts de la setmana", "teatre de la setmana",
+    "exposicions de la setmana", "agenda literària", "agenda literaria",
+    "presentacions de llibres", "suplement cultural", "esborrany", "borrador"
+]
+
+PALABRAS_LITERATURA = [
+    "llibre", "llibres", "libro", "libros", "novel·la", "novela",
+    "poesia", "poesía", "poemari", "poemario", "assaig", "ensayo",
+    "editorial", "edicions", "llibreria", "librería", "escriptor",
+    "escriptora", "escritor", "escritora", "literatura", "literari",
+    "literària", "literaria", "relats", "relatos", "còmic", "cómic",
+    "novel·la gràfica", "novela gráfica", "club de lectura",
+    "recital poètic", "recital poético", "rata corner", "quart creixent",
+    "drac màgic", "mallorca literària", "lleonard muntaner",
+    "documenta balear", "el gall editor", "adia edicions", "nova editorial moll"
+]
+
+MESOS_CAT = {
+    1: "gener", 2: "febrer", 3: "març", 4: "abril", 5: "maig", 6: "juny",
+    7: "juliol", 8: "agost", 9: "setembre", 10: "octubre", 11: "novembre", 12: "desembre"
+}
+
+MESOS_ES = {
+    1: "enero", 2: "febrero", 3: "marzo", 4: "abril", 5: "mayo", 6: "junio",
+    7: "julio", 8: "agosto", 9: "septiembre", 10: "octubre", 11: "noviembre", 12: "diciembre"
+}
+
+FONTS_DIRECTES_TEATRE = [
+    {
+        "nom": "Teatre Principal de Palma",
+        "municipi": "Palma",
+        "url_llistat": "https://www.teatreprincipal.com/ca/",
+        "paraules_url": ["/espectacles/", "/obra/"],
+        "ignorar_url": ["/es/", "/en/", "/calendari", "/en-gira", "/guies-de-programaci"],
+        "dominis": ["www.teatreprincipal.com", "teatreprincipal.com"],
+    },
+    {
+        "nom": "Teatre Principal d'Inca",
+        "municipi": "Inca",
+        "url_llistat": "https://teatreprincipalinca.com/ca/temporada/temporada-25-26/",
+        "paraules_url": ["/esdeveniment/", "/espectacle/", "/obra/"],
+        "ignorar_url": ["/es/", "/cicles/"],
+        "dominis": ["teatreprincipalinca.com", "www.teatreprincipalinca.com"],
+    },
+    {
+        "nom": "Teatre de Manacor",
+        "municipi": "Manacor",
+        "url_llistat": "https://teatredemanacor.koobin.cat/",
+        "paraules_url": ["/ca/"],
+        "ignorar_url": [
+            "galetes", "paquets", "zona-personal", "abonament",
+            "ident_unica", "avis-legal", "privacitat", "condicions"
+        ],
+        "dominis": ["teatredemanacor.koobin.cat", "teatredemanacor.cat", "www.teatredemanacor.cat"],
+    },
+    {
+        "nom": "Auditòrium de Palma",
+        "municipi": "Palma",
+        "url_llistat": "https://auditoriumpalma.com/es/espectaculos/",
+        "paraules_url": ["/espectaculos/", "/espectacles/"],
+        "ignorar_url": ["/page/", "/categoria/", "/tag/"],
+        "dominis": ["auditoriumpalma.com", "www.auditoriumpalma.com"],
+    },
+    {
+        "nom": "Trui Teatre",
+        "municipi": "Palma",
+        "url_llistat": "https://truiteatre.es/eventos/",
+        "paraules_url": ["/evento/", "/eventos/"],
+        "ignorar_url": ["/categoria/", "/page/"],
+        "dominis": ["truiteatre.es", "www.truiteatre.es"],
+    },
+    {
+        "nom": "Teatre del Mar",
+        "municipi": "Palma",
+        "url_llistat": "https://www.teatredelmar.com/ca",
+        "paraules_url": ["/espectacle", "/programacio", "/ca/"],
+        "ignorar_url": ["/es/", "/en/", "galetes", "privacitat", "avis-legal", "zona-personal"],
+        "dominis": ["www.teatredelmar.com", "teatredelmar.com", "teatredelmar.koobin.com"],
+    },
+    {
+        "nom": "Teatre Municipal Xesc Forteza",
+        "municipi": "Palma",
+        "url_llistat": "https://cultura.palma.es/-/teatre-municipal-xesc-forteza/ca/",
+        "paraules_url": ["/teatre-municipal-xesc-forteza", "/espectacle", "/agenda", "/content/"],
+        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
+        "dominis": ["cultura.palma.es"],
+    },
+    {
+        "nom": "Teatre Municipal Mar i Terra",
+        "municipi": "Palma",
+        "url_llistat": "https://cultura.palma.es/teatre-mar-i-terra",
+        "paraules_url": ["/teatre-mar-i-terra", "/maruja-alfaro", "/espectacle", "/agenda", "/content/"],
+        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
+        "dominis": ["cultura.palma.es"],
+    },
+    {
+        "nom": "Teatre Municipal Catalina Valls",
+        "municipi": "Palma",
+        "url_llistat": "https://cultura.palma.es/-/teatre-municipal-catalina-valls-passeig-mallorca-/ca/",
+        "paraules_url": ["/teatre-municipal-catalina-valls", "/espectacle", "/agenda", "/content/"],
+        "ignorar_url": ["/es/", "avis-legal", "privacitat"],
+        "dominis": ["cultura.palma.es"],
+    },
+    {
+        "nom": "Auditori d'Alcúdia",
+        "municipi": "Alcúdia",
+        "url_llistat": "https://www.auditorialcudia.net/programacio",
+        "paraules_url": ["/"],
+        "ignorar_url": ["/el-meu-compte", "/crear-compte", "/accedir", "/actualitat", "/l-auditori", "cookies", "legal"],
+        "dominis": ["www.auditorialcudia.net", "auditorialcudia.net"],
+    },
+    {
+        "nom": "Auditòrium Sa Màniga",
+        "municipi": "Sant Llorenç des Cardassar (Cala Millor)",
+        "url_llistat": "https://www.samaniga.es/es/activitats",
+        "paraules_url": ["/activitats/", "/activitat/", "/espectacle/"],
+        "ignorar_url": ["cookies", "legal", "privacidad"],
+        "dominis": ["www.samaniga.es", "samaniga.es"],
+    },
+]
+
+SALAS_MUSICA_PALMA = [
+    "Es Gremi", "Auditorium de Palma (auditoriumpalma.com/ca/)", "Trui Teatre",
+    "Teatre Principal de Palma", "Teatre Xesc Forteza",
+    "Jazz Voyeur Club", "La Movida Cafe Concierto", "CaixaForum Palma",
+    "Conservatori Superior de Música"
+]
+
+SALAS_MUSICA_PART_FORANA = [
+    "Factoria de So (Santa Maria)", "Auditori d'Alcúdia", "Teatre de Manacor (teatredemanacor.koobin.cat)",
+    "Teatre Principal d'Inca", "Teatre de Lloseta", "Auditori de Porreres",
+    "Auditori Sa Màniga (Cala Millor)", "Teatre d'Artà", "Teatre de Petra",
+    "Espai 36 (Sant Llorenç)"
+]
+
+SALAS_TEATRO_PALMA = [
+    "Teatre Principal de Palma (teatreprincipal.com/ca/)",
+    "Teatre del Mar (teatredelmar.com/ca)",
+    "Auditorium de Palma (auditoriumpalma.com/es/espectaculos/)",
+    "Teatre Xesc Forteza (cultura.palma.es)",
+    "Teatre Mar i Terra (cultura.palma.es)",
+    "Teatre Municipal Catalina Valls (cultura.palma.es)",
+    "Teatre Sans (teatresans.com)",
+    "Trui Teatre (truiteatre.es/eventos/)",
+    "Sala Assaig"
+]
+
+SALAS_TEATRO_PART_FORANA = [
+    "Teatre de Manacor (teatredemanacor.koobin.cat)",
+    "Teatre Principal d'Inca (teatreprincipalinca.com/ca/temporada/temporada-25-26/)",
+    "Teatre de Lloseta",
+    "Teatre d'Artà (teatredarta.cat)",
+    "Auditori d'Alcúdia (auditorialcudia.net/programacio)",
+    "Auditori de Porreres",
+    "Auditori Sa Màniga (Cala Millor)",
+    "Teatre de Petra",
+    "Teatre de Capdepera",
+    "Auditori de Peguera",
+    "Teatre Sa Teulera (Andratx)"
+]
+
+MUSEUS_EXPOSICIONS_PALMA = [
+    "Es Baluard Museu", "Casal Solleric", "Fundació Miró Mallorca",
+    "CaixaForum Palma", "Museu Fundación Juan March", "La Misericòrdia",
+    "Centre de Cultura Sa Nostra", "Museu de Mallorca"
+]
+
+GALERIES_ART_PALMA = [
+    "Art Palma Contemporani (artpalmacontemporani.com)",
+    "Galeria Pelaires", "Galeria Kewenig", "Galeria Baró",
+    "6a Taller i Galeria", "Pep Llabrés", "ABA ART",
+    "Galería Reus", "Xavier Fiol", "Galería Fermay",
+    "Florit / Florit", "BALAZSI", "LA BIBI GALLERY", "a66Gallery"
+]
+
+SALAS_EXPOSICIONS_PART_FORANA = [
+    "CCA Andratx (ccandratx.eu)", "Museu Sa Bassa Blanca (Alcúdia)",
+    "Fundació Toni Catany (Llucmajor)", "Casal de Cultura Can Gelabert (Binissalem)",
+    "Galeria Maior (Pollença)", "Museu d'Art Contemporani de sa Pobla (Can Planes)",
+    "Claustre de Sant Domingo (Pollença)", "Museu d'Història de Manacor",
+    "Fundació Coll Bardolet (Valldemossa)"
+]
+
+LLIBRERIES_I_CENTRES_PALMA = [
+    "Rata Corner (ratacorner.com)", "Llibreria Quart Creixent (quartcreixent.es)",
+    "Llibreria Drac Màgic (llibreriadracmagic.com)", "Llibreria Embat",
+    "Ínsula Literària", "Literanta", "La Biblioteca de Babel", "Finis Africae",
+    "Ámbito Cultural El Corte Inglés Palma", "Can Alcover (OCB)",
+    "Biblioteca Pública de Palma Can Sales", "Biblioteques de Palma (Bibliopalma)"
+]
+
+ESPAIS_LITERATURA_PART_FORANA = [
+    "Fundació Mallorca Literària (mallorcaliteraria.cat)",
+    "Casa Museu Llorenç Villalonga (Binissalem)", "Museu de la Paraula (Sant Joan)",
+    "Casa Blai Bonet (Santanyí)", "Institució Pública Antoni M. Alcover (Manacor)",
+    "Llibreria Món de Llibres (Manacor)", "Casal de Cultura Can Gelabert (Binissalem)",
+    "Biblioteques municipals d'Inca, Manacor, Pollença, Sóller, Felanitx i Alcúdia"
+]
+
+EDITORIALS_MALLORCA = [
+    "Lleonard Muntaner Editor", "Documenta Balear", "Nova Editorial Moll",
+    "AdiA Edicions", "El Gall Editor", "Ensiola Editorial", "Editorial Sloper",
+    "Gremi de Llibreters de Mallorca"
+]
+
+ESPAIS_AGENDA_PALMA = [
+    "Teatre Principal de Palma", "Auditorium de Palma (auditoriumpalma.com/ca/)",
+    "Teatre del Mar", "Es Gremi", "Teatre Xesc Forteza", "Teatre Mar i Terra",
+    "Es Baluard", "Casal Solleric", "CaixaForum Palma", "Fundació Miró Mallorca",
+    "Art Palma Contemporani", "PalmaCultura", "CineCiutat", "La Misericòrdia"
+]
+
+ESPAIS_AGENDA_PART_FORANA = [
+    "Teatre de Manacor (teatredemanacor.koobin.cat)", "Teatre Principal d'Inca",
+    "Auditori d'Alcúdia", "Teatre de Lloseta", "Teatre d'Artà",
+    "Auditori de Porreres", "Auditori Sa Màniga (Cala Millor)",
+    "Factoria de So (Santa Maria)", "CCA Andratx (ccandratx.eu)", "Auditori de Peguera"
+]
 
 PATRONS_FARCIMENT_INSTITUCIONAL = (
     re.compile(
@@ -276,128 +289,9 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
         r"(?:,?\s*(?:podeu|es\s+pot)\s+(?:consultar|visitar|accedir)|a\s+(?:la\s+p[aà]gina|el\s+web|el\s+portal)|al\s+web)\b",
         re.IGNORECASE,
     ),
-    re.compile(
-        r"^(?:la\s+informaci[oó]\s+institucional|la\s+nota\s+completa)\s+"
-        r"(?:es\s+troba|est[aà])\s+(?:accessible|disponible)\b",
-        re.IGNORECASE,
-    ),
 )
 
-SOROLL_OLE2_DOC = (
-    "Root Entry", "WordDocument", "SummaryInformation", "DocumentSummaryInformation",
-    "CompObj", "MsoDataStore", "Microsoft Word", "Normal.dot", "Times New Roman",
-    "Calibri", "Word.Document", "HYPERLINK", "MERGEFORMAT", "PAGEREF", "bjbj"
-)
-
-
-def _extreure_bytes_fetch(fetch_data):
-    if not fetch_data:
-        return None
-    for item in fetch_data:
-        if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], (bytes, bytearray)):
-            return bytes(item[1])
-    return None
-
-
-def _obtenir_nom_fitxer_part(part):
-    nom = part.get_filename()
-    if nom:
-        return decodificar_capcalera(nom).strip()
-
-    for header_name, param_name in (("content-disposition", "filename"), ("content-type", "name")):
-        val = part.get_param(param_name, header=header_name)
-        if isinstance(val, tuple) and len(val) >= 3:
-            try:
-                return val[2].encode("latin-1").decode(val[0] or "utf-8", errors="replace").strip()
-            except Exception:
-                return str(val[2]).strip()
-        if val:
-            return decodificar_capcalera(str(val)).strip()
-
-    for hdr in (part.get("Content-Disposition") or "", part.get("Content-Type") or ""):
-        m = re.search(r'(?:filename|name)\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', hdr, flags=re.IGNORECASE)
-        if m:
-            return decodificar_capcalera(m.group(1)).strip()
-
-    return ""
-
-
-def _normalitzar_sense_accents(text):
-    if not text:
-        return ""
-    nfkd = unicodedata.normalize("NFKD", text.lower())
-    return "".join(c for c in nfkd if not unicodedata.combining(c)).strip()
-
-
-def es_correu_editor(*capcaleres):
-    for cap in capcaleres:
-        if not cap:
-            continue
-        cap_str = str(cap).lower()
-        if any(adreca in cap_str for adreca in CORREUS_EDITOR):
-            return True
-    return False
-
-
-def es_remitent_cronista(remitent_capcalera):
-    nom_remitent, adreca_remitent = parseaddr(remitent_capcalera or "")
-    remitent_norm = _normalitzar_sense_accents(f"{nom_remitent} {adreca_remitent}")
-    adreca_low = adreca_remitent.strip().lower()
-    for autor in AUTORS_CRONIQUES:
-        if autor.get("nomes_signatura_text", False):
-            continue
-        emails_autor = [e.strip().lower() for e in autor.get("emails", [])]
-        if adreca_low and adreca_low in emails_autor:
-            return True
-        alies_norm = [_normalitzar_sense_accents(a) for a in ([autor["nom_canon"]] + autor.get("alies", []))]
-        if any(al and al in remitent_norm for al in alies_norm):
-            return True
-    return False
-
-
-def _es_url_index_generic(url):
-    try:
-        parsed = urlparse(url)
-        if parsed.query:
-            return False
-        segments = [s.lower() for s in parsed.path.split("/") if s]
-        if not segments:
-            return True
-        if segments[-1] in RUTES_INDEX_GENERIQUES:
-            return True
-        if len(segments) == 1 and segments[0] in ("ca", "es", "en"):
-            return True
-        return False
-    except Exception:
-        return False
-
-
-def _parsejar_json_segur(text_resposta):
-    txt = (text_resposta or "").strip()
-    txt = re.sub(r"^```json\s*", "", txt, flags=re.IGNORECASE)
-    txt = re.sub(r"\s*```$", "", txt)
-    try:
-        return json.loads(txt)
-    except json.JSONDecodeError:
-        m = re.search(r"\{.*\}", txt, flags=re.DOTALL)
-        if m:
-            return json.loads(m.group(0))
-        raise
-
-
-def detectar_embargo_premsa(correu):
-    blocs_revisio = [
-        correu.get("assumpte") or "",
-        correu.get("cos_text") or "",
-        correu.get("adjunts_text") or "",
-        correu.get("textos_web") or "",
-    ]
-    text_complet = "\n".join(blocs_revisio)
-    for patro in PATRONS_EMBARGAMENT_PREMSA:
-        m = patro.search(text_complet)
-        if m:
-            return m.group(0).strip()
-    return ""
+_CACHE_CATEGORIES = {}
 
 
 def normalitzar_toponim_palma(text):
@@ -406,91 +300,7 @@ def normalitzar_toponim_palma(text):
     return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
 
 
-def _eliminar_paragrafs_farciment_institucional(soup):
-    for p in list(soup.find_all("p")):
-        text_p = p.get_text(" ", strip=True)
-        if not text_p or len(text_p) > 220:
-            continue
-        if any(patro.search(text_p) for patro in PATRONS_FARCIMENT_INSTITUCIONAL):
-            p.decompose()
-
-
-def comptar_paraules_html(html):
-    if not html:
-        return 0
-    text_net = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
-    return len(re.findall(r"\b\w+\b", text_net))
-
-
-def netejar_url_tracking(url):
-    if not url:
-        return ""
-    try:
-        parsed = urlparse(url.strip())
-        query_neta = [
-            (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-            if k.lower() not in PARAMETRES_RASTREIG
-        ]
-        return urlunparse((
-            parsed.scheme,
-            parsed.netloc,
-            parsed.path,
-            parsed.params,
-            urlencode(query_neta),
-            parsed.fragment
-        ))
-    except Exception:
-        return url.strip()
-
-
-def extreure_web_del_remitent(remitent_capcalera):
-    _, adreca = parseaddr(remitent_capcalera or "")
-    if "@" not in adreca:
-        return ""
-    domini = adreca.split("@", 1)[1].strip().lower()
-    if not domini or domini in DOMINIS_CORREU_GENERIC or domini in DOMINIS_INTERNS_IGNORAR:
-        return ""
-    if any(domini.endswith(f".{gen}") for gen in DOMINIS_CORREU_GENERIC):
-        return ""
-    if any(domini.endswith(f".{dom}") for dom in DOMINIS_INTERNS_IGNORAR):
-        return ""
-    if domini.startswith("www."):
-        return f"https://{domini}"
-    return f"https://www.{domini}"
-
-
-def generar_amb_fallback(models, contents, config):
-    ultim_error = None
-    for model_name in models:
-        try:
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=config
-            )
-            return resp, model_name
-        except Exception as e:
-            err_str = str(e)
-            if "404" in err_str or "NOT_FOUND" in err_str or "503" in err_str or "UNAVAILABLE" in err_str:
-                print(f"  Avís: model {model_name} no disponible, provant següent...")
-                ultim_error = e
-                continue
-            raise
-    raise ultim_error or RuntimeError("Cap model Gemini disponible.")
-
-
-def _peticio_http_externa(url, extra_headers=None, timeout=22):
-    headers = dict(BROWSER_HEADERS)
-    if extra_headers:
-        headers.update(extra_headers)
-    try:
-        return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, verify=True)
-    except requests.exceptions.SSLError:
-        print(f"  Avís certificat SSL a {url[:75]}, reintentant sense verificació...")
-        return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, verify=False)
-
-
-def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=(20, 45)):
+def peticio_wp(metode, ruta, params=None, json_data=None, timeout=(20, 45)):
     headers = {"User-Agent": BROWSER_HEADERS["User-Agent"]}
     endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
     ultim_error = None
@@ -498,25 +308,18 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
     for endpoint in endpoints:
         for intent in range(4):
             try:
-                files_actual = None
-                if files:
-                    nom_f, bytes_f, mime_f = files
-                    files_actual = {"file": (nom_f, io.BytesIO(bytes_f), mime_f)}
-
                 r = requests.request(
                     method=metode,
                     url=endpoint,
                     headers=headers,
                     params=params,
                     json=json_data,
-                    files=files_actual,
-                    data=data_form,
                     auth=WP_AUTH,
                     timeout=timeout,
                 )
                 if r.status_code == 429:
                     espera = min(max(int(r.headers.get("Retry-After", 12 * (intent + 1))), 8), 40)
-                    print(f"  Avís límit temporal WP (429) a {ruta}. Esperant {espera}s...")
+                    print(f"Avís límit temporal WP (429) a {ruta}. Esperant {espera}s...")
                     ultim_error = RuntimeError(f"HTTP 429 a {endpoint}")
                     time.sleep(espera)
                     continue
@@ -527,1405 +330,331 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
                 return r
             except Exception as e:
                 ultim_error = e
-                time.sleep(4 * (intent + 1))
+                espera = 4 * (intent + 1)
+                print(f"Avís connexió WP ({intent + 1}/4) a {ruta}: {e}. Reintentant en {espera}s...")
+                time.sleep(espera)
     if ultim_error:
         raise ultim_error
     return None
 
 
-def connectar_imap_segur():
+def generar_amb_fallback(client, models, contents, config):
     ultim_error = None
-    for intent in range(4):
+    for model_name in models:
         try:
-            mail = imaplib.IMAP4_SSL(IMAP_HOST, 993, timeout=30)
-            mail.login(IMAP_USER, IMAP_PASSWORD)
-            return mail
+            return client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config
+            )
         except Exception as e:
-            ultim_error = e
-            espera = 10 * (intent + 1)
-            print(f"  Avís connexió IMAP SSL 993 ({intent + 1}/4): {e}. Reintentant en {espera}s...")
-            time.sleep(espera)
-
-    try:
-        print("  Provant connexió alternativa IMAP STARTTLS (port 143)...")
-        mail = imaplib.IMAP4(IMAP_HOST, 143, timeout=30)
-        mail.starttls()
-        mail.login(IMAP_USER, IMAP_PASSWORD)
-        return mail
-    except Exception as e:
-        print(f"  Avís connexió IMAP STARTTLS 143: {e}")
-
-    raise ultim_error or RuntimeError("No s'ha pogut establir connexió amb el servidor IMAP.")
+            if "404" in str(e) or "NOT_FOUND" in str(e) or "503" in str(e) or "UNAVAILABLE" in str(e):
+                print(f"Avís: el model {model_name} no està disponible, provant següent opció...")
+                ultim_error = e
+                continue
+            raise
+    raise ultim_error
 
 
-def _obtenir_carpetes_revisar(mail):
-    carpetes = ["INBOX"]
-    try:
-        status, llista = mail.list()
-        if status == "OK" and llista:
-            for item in llista:
-                if not item:
-                    continue
-                linia = item.decode("utf-8", errors="replace") if isinstance(item, bytes) else str(item)
-                m = re.search(r'"([^"]+)"\s*$', linia)
-                nom_carpeta = (m.group(1) if m else linia.split()[-1]).strip('"')
-                low = nom_carpeta.lower()
-                if any(k in low for k in ("spam", "junk", "no deseado", "correu brossa")):
-                    if nom_carpeta not in carpetes:
-                        carpetes.append(nom_carpeta)
-    except Exception:
-        pass
-    return carpetes
+def dividir_en_blocs(llista, mida=5):
+    return [llista[i:i + mida] for i in range(0, len(llista), mida)]
 
 
-def decodificar_capcalera(valor):
-    if not valor:
-        return ""
-    parts = decode_header(valor)
-    resultat = []
-    for text, charset in parts:
-        if isinstance(text, bytes):
-            resultat.append(text.decode(charset or "utf-8", errors="replace"))
-        else:
-            resultat.append(str(text))
-    return "".join(resultat).strip()
+def es_de_mallorca(evento):
+    texto = f"{evento.get('titol', '')} {evento.get('resum', '')} {evento.get('enllac', '')}".lower()
+    return not any(re.search(rf"\b{re.escape(p)}\b", texto) for p in PALABRAS_EXCLUIDAS)
 
 
-def carregar_registre_processats():
-    if os.path.exists(FITXER_REGISTRE):
-        try:
-            with open(FITXER_REGISTRE, "r", encoding="utf-8") as f:
-                dades = json.load(f)
-                if isinstance(dades, list):
-                    return dades
-                if isinstance(dades, dict):
-                    return dades.get("ids", [])
-        except Exception:
-            pass
-    return []
+def es_de_literatura(evento):
+    texto = f"{evento.get('titol', '')} {evento.get('resum', '')}".lower()
+    return any(p in texto for p in PALABRAS_LITERATURA)
 
 
-def desar_registre_processats(llista_ids):
-    with open(FITXER_REGISTRE, "w", encoding="utf-8") as f:
-        json.dump(llista_ids[-600:], f, ensure_ascii=False, indent=2)
+def es_agenda_previa(evento):
+    titulo = evento.get("titol", "").lower()
+    return any(t in titulo for t in TITULOS_IGNORAR)
 
 
-def obtenir_entrades_recents_wp():
-    entrades = []
-    try:
-        for estat in ("publish", "draft"):
-            r = peticio_wp("GET", "/posts", params={"per_page": 45, "status": estat}, timeout=(20, 40))
-            if r is not None and r.status_code == 200:
-                for p in r.json():
-                    data_pub = (p.get("date") or "")[:10]
-                    t = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
-                    exc = BeautifulSoup(p.get("excerpt", {}).get("rendered", ""), "html.parser").get_text(strip=True)
-                    if not exc:
-                        exc = BeautifulSoup(p.get("content", {}).get("rendered", ""), "html.parser").get_text(strip=True)[:220]
-                    if t:
-                        prefix_data = f"[{data_pub}] " if data_pub else ""
-                        entrades.append(f"{prefix_data}{t} — {exc[:200]}")
-    except Exception as e:
-        print(f"Avís obtenint entrades recents de WP (continuant igualment): {e}")
-    return entrades
-
-
-def obtenir_id_usuari_wp(autor_cfg):
-    if autor_cfg.get("wp_user_id"):
-        return int(autor_cfg["wp_user_id"])
-
-    noms_cerca = [autor_cfg["nom_canon"]] + autor_cfg.get("alies", [])
-    noms_norm = {_normalitzar_sense_accents(n) for n in noms_cerca if n}
-
-    usuaris_trobats = []
-    try:
-        r = peticio_wp("GET", "/users", params={"per_page": 100, "context": "edit"}, timeout=(15, 30))
-        if r is None or r.status_code != 200:
-            r = peticio_wp("GET", "/users", params={"per_page": 100}, timeout=(15, 30))
-        if r is not None and r.status_code == 200:
-            usuaris_trobats = r.json()
-    except Exception as e:
-        print(f"  Avís consultant usuaris de WordPress: {e}")
-
-    for u in usuaris_trobats:
-        uid = u.get("id")
-        candidats = [
-            u.get("name", ""),
-            u.get("slug", "").replace("-", " "),
-            u.get("username", ""),
-            f"{u.get('first_name', '')} {u.get('last_name', '')}".strip(),
+def coincide_fecha(evento, fechas_objetivo):
+    texto = f"{evento.get('titol', '')} {evento.get('resum', '')}".lower()
+    for f in fechas_objetivo:
+        mes_cat = MESOS_CAT[f.month]
+        mes_es = MESOS_ES[f.month]
+        prep = "d'" if f.month in (4, 8, 10) else "de "
+        patrones = [
+            f.strftime("%d/%m/%Y"),
+            f.strftime("%d/%m"),
+            f.strftime("%Y-%m-%d"),
+            f"{f.day} {prep}{mes_cat}",
+            f"{f.day:02d} {prep}{mes_cat}",
+            f"{f.day} de {mes_cat}",
+            f"{f.day} {mes_cat}",
+            f"{f.day} {mes_cat[:3]}",
+            f"{f.day} de {mes_es}",
+            f"{f.day:02d} de {mes_es}"
         ]
-        for c in candidats:
-            c_norm = _normalitzar_sense_accents(c)
-            if c_norm and (c_norm in noms_norm or any(al in c_norm for al in noms_norm)):
-                return int(uid)
-
-    return None
+        if any(re.search(rf"(?<!\d){re.escape(p)}(?!\d)", texto) for p in patrones):
+            return True
+    return False
 
 
-def detectar_autor_cronica(correu):
-    nom_remitent, adreca_remitent = parseaddr(correu.get("remitent") or "")
-    remitent_norm = _normalitzar_sense_accents(f"{nom_remitent} {adreca_remitent}")
-    adreca_low = adreca_remitent.strip().lower()
-
-    assumpte_norm = _normalitzar_sense_accents(correu.get("assumpte") or "")
-    text_complet = f"{correu.get('cos_text', '')}\n{correu.get('adjunts_raw', '')}".strip()
-    text_norm = _normalitzar_sense_accents(text_complet)
-
-    for autor in AUTORS_CRONIQUES:
-        alies_norm = [_normalitzar_sense_accents(a) for a in ([autor["nom_canon"]] + autor.get("alies", []))]
-        emails_autor = [e.strip().lower() for e in autor.get("emails", [])]
-
-        if not autor.get("nomes_signatura_text", False):
-            if adreca_low and adreca_low in emails_autor:
-                return autor
-            if any(al and al in remitent_norm for al in alies_norm):
-                return autor
-
-        for al in alies_norm:
-            if not al:
-                continue
-            patro_autor = rf"(?:^|\b(?:per|por|de|cr[oò]nica\s+de|cr[ií]tica\s+de|text\s+de|firma:)\s+|\n\s*){re.escape(al)}(?:\s*$|\s*[.,;:\-\n])"
-            if re.search(patro_autor, f"{assumpte_norm}\n{text_norm}", flags=re.MULTILINE):
-                return autor
-
-    return None
-
-
-def _obtenir_text_original_cronica(correu):
-    cos = (correu.get("cos_text") or "").strip()
-    adjunt_net = (correu.get("adjunts_raw") or "").strip()
-    if adjunt_net and len(cos) < 260:
-        return adjunt_net
-    if cos and adjunt_net and len(adjunt_net) > len(cos) * 2:
-        return adjunt_net
-    return cos or adjunt_net
-
-
-def _convertir_cronica_a_html_integre(text_original, titol_entrada=""):
-    linies = [l.strip() for l in text_original.splitlines()]
-    paragrafs_nets = []
-    titol_norm = _normalitzar_sense_accents(titol_entrada)
-
-    for idx, linia in enumerate(linies):
-        if not linia:
-            continue
-        if linia == "--":
-            break
-        low = linia.lower()
-        if low.startswith((
-            "enviado desde mi ", "enviat des del meu ", "sent from my ",
-            "obteniu outlook", "descarga outlook"
-        )):
-            continue
-        if idx == 0 and titol_norm and _normalitzar_sense_accents(linia) == titol_norm:
-            continue
-        paragrafs_nets.append(f"<p>{html_lib.escape(linia)}</p>")
-
-    return "\n".join(paragrafs_nets)
-
-
-def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
-    w, h = img_rgb.size
-    escala_fons = max(ample_obj / float(w), alt_obj / float(h))
-    fons = img_rgb.resize(
-        (int(w * escala_fons), int(h * escala_fons)),
-        Image.Resampling.LANCZOS
-    )
-    left = max((fons.width - ample_obj) // 2, 0)
-    top = max((fons.height - alt_obj) // 2, 0)
-    fons = fons.crop((left, top, left + ample_obj, top + alt_obj))
-    fons = fons.filter(ImageFilter.GaussianBlur(radius=28))
-    fons = ImageEnhance.Brightness(fons).enhance(0.76)
-
-    marge_v = 36
-    alt_util = alt_obj - (marge_v * 2)
-    escala_davant = min(alt_util / float(h), (ample_obj - 80) / float(w))
-    davant = img_rgb.resize(
-        (int(w * escala_davant), int(h * escala_davant)),
-        Image.Resampling.LANCZOS
-    )
-
-    pos_x = (ample_obj - davant.width) // 2
-    pos_y = (alt_obj - davant.height) // 2
-    fons.paste(davant, (pos_x, pos_y))
-    return fons
-
-
-def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline_email=False, forcar_editor=False):
-    mida_min_bytes = 2 * 1024 if (mode_lectura or forcar_editor) else 7 * 1024
-    if not dades_bytes or len(dades_bytes) < mida_min_bytes:
-        return None
-    nom_low = (nom_referencia or "").lower()
-    if not forcar_editor and any(p in nom_low for p in PARAULES_IMATGE_IGNORAR):
-        return None
+def _url_fora_finestra(url, fechas_objetivo):
+    if not fechas_objetivo:
+        return False
+    m = re.search(r"(?:^|[-_/])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[-_/]|$)", url)
+    if not m:
+        return False
     try:
-        img = Image.open(io.BytesIO(dades_bytes))
-        ample_orig, alt_orig = img.size
-        min_w, min_h = (150, 120) if (mode_lectura or forcar_editor) else (220, 170)
-        if ample_orig < min_w or alt_orig < min_h:
-            return None
-        ratio = ample_orig / float(alt_orig)
-        if mode_lectura or forcar_editor:
-            if ratio > 4.5 or ratio < 0.15:
-                return None
-        elif es_inline_email:
-            if ratio > 2.1 or ratio < 0.35:
-                return None
-        else:
-            if ratio > 2.8 or ratio < 0.25:
-                return None
-
-        thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
-        min_colors = 3 if (mode_lectura or forcar_editor) else (45 if es_inline_email else 8)
-        if thumb_colors is not None and len(thumb_colors) < min_colors:
-            return None
-
-        era_horitzontal_o_quadrada = ratio >= 0.88
-        area_orig = ample_orig * alt_orig
-
-        if img.mode in ("RGBA", "LA", "P"):
-            fons_blanc = Image.new("RGB", img.size, (255, 255, 255))
-            rgba = img.convert("RGBA")
-            fons_blanc.paste(rgba, mask=rgba.split()[3])
-            img_rgb = fons_blanc
-        else:
-            img_rgb = img.convert("RGB")
-
-        if mode_lectura:
-            img_final = img_rgb
-            if img_final.width > MAX_MIDA_IMATGE_LECTURA_PX or img_final.height > MAX_MIDA_IMATGE_LECTURA_PX:
-                img_final.thumbnail((MAX_MIDA_IMATGE_LECTURA_PX, MAX_MIDA_IMATGE_LECTURA_PX), Image.Resampling.LANCZOS)
-        elif ratio < 0.85:
-            img_final = _convertir_vertical_a_rectangular(img_rgb, ample_obj=MAX_MIDA_IMATGE_PX, alt_obj=900)
-        else:
-            img_final = img_rgb
-            if img_final.width > MAX_MIDA_IMATGE_PX or img_final.height > MAX_MIDA_IMATGE_PX:
-                img_final.thumbnail((MAX_MIDA_IMATGE_PX, MAX_MIDA_IMATGE_PX), Image.Resampling.LANCZOS)
-
-        ample, alt = img_final.size
-        buf = io.BytesIO()
-        img_final.save(buf, format="JPEG", quality=90 if mode_lectura else 88, optimize=True)
-        dades_finals = buf.getvalue()
-
-        digest = hashlib.md5(dades_finals).hexdigest()
-        return {
-            "bytes": dades_finals,
-            "ext": "jpg",
-            "mime": "image/jpeg",
-            "ample": ample,
-            "alt": alt,
-            "area_orig": area_orig,
-            "nativa_horitzontal": era_horitzontal_o_quadrada,
-            "hash": digest,
-        }
-    except Exception:
-        return None
+        data_url = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date()
+        inici = fechas_objetivo[0].date()
+        fi = fechas_objetivo[-1].date()
+        return data_url < inici or data_url > fi
+    except ValueError:
+        return False
 
 
-def _url_imatge_de_tag(tag, base_url=""):
-    attrs_img = (
-        "data-src", "data-lazy-src", "data-lazy", "data-original",
-        "data-full-url", "data-image", "data-large", "data-splide-lazy",
-        "data-flickity-lazyload", "data-zoom-image", "src"
-    )
-    for attr in attrs_img:
-        val = (tag.get(attr) or "").strip()
-        if val and not val.startswith("data:"):
-            return urljoin(base_url, val) if base_url else val
-    srcset = (tag.get("srcset") or tag.get("data-srcset") or "").strip()
-    if srcset:
-        parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
-        if parts:
-            ultima = parts[-1]
-            if not ultima.startswith("data:"):
-                return urljoin(base_url, ultima) if base_url else ultima
-    return ""
-
-
-def _descarregar_imatge_url(url, referer="", mode_lectura=False, es_inline_email=False, forcar_editor=False):
-    if not url or not url.startswith(("http://", "https://")):
-        return None
-    try:
-        extra = {"Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
-        if referer:
-            extra["Referer"] = referer
-        r = _peticio_http_externa(url, extra_headers=extra, timeout=16)
-        if r.status_code == 200:
-            ctype = (r.headers.get("Content-Type") or "").lower()
-            if ctype and not (ctype.startswith("image/") or "octet-stream" in ctype):
-                return None
-            return validar_imatge(
-                r.content,
-                url,
-                mode_lectura=mode_lectura,
-                es_inline_email=es_inline_email,
-                forcar_editor=forcar_editor,
-            )
-    except Exception:
-        pass
-    return None
-
-
-def extreure_text_pla_bytes(dades_bytes, charset_hint=None):
-    codificacions = []
-    if charset_hint:
-        codificacions.append(charset_hint)
-    codificacions.extend(["utf-8-sig", "utf-8", "cp1252", "iso-8859-15", "latin-1"])
-
-    for enc in dict.fromkeys(codificacions):
+def _peticio_get_segura(url, timeout=(12, 20)):
+    for intent in range(2):
         try:
-            text = dades_bytes.decode(enc)
-            if "\x00" not in text:
-                return text.strip()
-        except Exception:
-            continue
-    return dades_bytes.decode("utf-8", errors="replace").replace("\x00", "").strip()
-
-
-def extreure_rtf(dades_bytes):
-    try:
-        raw = dades_bytes.decode("cp1252", errors="replace")
-        raw = re.sub(r"\{\\(?:fonttbl|colortbl|stylesheet|info|pict|header|footer|footnote|\*\\[a-z]+)[^{}]*(?:\{[^{}]*\}[^{}]*)*\}", " ", raw, flags=re.IGNORECASE)
-        raw = raw.replace("\\par", "\n").replace("\\line", "\n").replace("\\tab", "\t")
-        raw = raw.replace("\\~", " ").replace("\\-", "").replace("\\_", "-")
-
-        def _hex_to_char(match):
             try:
-                return bytes.fromhex(match.group(1)).decode("cp1252", errors="replace")
-            except Exception:
-                return ""
+                return requests.get(url, headers=BROWSER_HEADERS, timeout=timeout, allow_redirects=True, verify=True)
+            except requests.exceptions.SSLError:
+                return requests.get(url, headers=BROWSER_HEADERS, timeout=timeout, allow_redirects=True, verify=False)
+        except Exception:
+            if intent == 0:
+                time.sleep(1.5)
+            else:
+                raise
 
-        raw = re.sub(r"\\'([0-9a-fA-F]{2})", _hex_to_char, raw)
-        raw = re.sub(r"\\u(-?\d+)\??", lambda m: chr(int(m.group(1)) % 65536), raw)
-        raw = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", raw)
-        raw = raw.replace("{", "").replace("}", "")
-        linies = [l.strip() for l in raw.splitlines() if l.strip()]
-        return "\n".join(linies)
+
+def extraer_ficha_web(url, max_chars=2600):
+    if not url:
+        return ""
+    try:
+        r = _peticio_get_segura(url, timeout=(12, 20))
+        if r.status_code != 200:
+            print(f"Avís HTTP {r.status_code} en {url}")
+            return ""
+        soup = BeautifulSoup(r.text, "html.parser")
+        for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form", "dialog"]):
+            tag.decompose()
+        for soroll in soup.select(
+            "[class*='cookie'], [id*='cookie'], [class*='gdpr'], [id*='gdpr'], "
+            "[class*='legal-notice'], [class*='avis-legal'], [role='dialog'], "
+            "[class*='sidebar'], [class*='related']"
+        ):
+            soroll.decompose()
+
+        contenedor = None
+        for sel in (".espectacle", ".ficha", ".show-detail", ".asset-full-content", "article", "main", ".entry-content"):
+            cand = soup.select_one(sel)
+            if cand and len(cand.get_text(strip=True)) > 120:
+                contenedor = cand
+                break
+        contenedor = contenedor or soup.body or soup
+
+        texto = contenedor.get_text(separator="\n", strip=True)
+        lineas = [l.strip() for l in texto.splitlines() if len(l.strip()) > 2]
+        return "\n".join(lineas)[:max_chars]
     except Exception as e:
-        print(f"Avís llegint RTF: {e}")
+        print(f"Error llegint {url}: {e}")
         return ""
 
 
-def extreure_doc_binari(dades_bytes):
-    cap = dades_bytes.lstrip()[:16]
-    if cap.startswith(b"{\\rtf"):
-        return extreure_rtf(dades_bytes), []
-    if cap.startswith(b"PK"):
-        return extreure_docx_i_imatges(dades_bytes)
-
-    if shutil.which("antiword"):
-        try:
-            with tempfile.NamedTemporaryFile(suffix=".doc", delete=True) as tmp:
-                tmp.write(dades_bytes)
-                tmp.flush()
-                res = subprocess.run(["antiword", "-w", "0", tmp.name], capture_output=True, text=True, timeout=15)
-                if res.returncode == 0 and len(res.stdout.strip()) > 40:
-                    return res.stdout.strip(), []
-        except Exception:
-            pass
-
-    blocs_utf16 = []
-    for m in re.finditer(rb"(?:[\x20-\x7e\xa0-\xff]\x00|\r\x00|\n\x00|\t\x00){20,}", dades_bytes):
-        try:
-            frag = m.group(0).decode("utf-16-le", errors="ignore").strip()
-            paraules = re.findall(r"[A-Za-zÀ-ÿ]{3,}", frag)
-            if len(paraules) >= 5 and " " in frag:
-                if not any(soroll in frag for soroll in SOROLL_OLE2_DOC):
-                    blocs_utf16.append(frag)
-        except Exception:
-            pass
-
-    blocs_cp1252 = []
-    for m in re.finditer(rb"[\x20-\x7e\xa0-\xff\r\n\t]{30,}", dades_bytes):
-        try:
-            frag = m.group(0).decode("cp1252", errors="ignore").strip()
-            paraules = re.findall(r"[A-Za-zÀ-ÿ]{3,}", frag)
-            if len(paraules) >= 6 and " " in frag:
-                if not any(soroll in frag for soroll in SOROLL_OLE2_DOC):
-                    blocs_cp1252.append(frag)
-        except Exception:
-            pass
-
-    text_utf16 = "\n".join(dict.fromkeys(blocs_utf16))
-    text_cp1252 = "\n".join(dict.fromkeys(blocs_cp1252))
-    text_final = text_cp1252 if len(text_cp1252) >= len(text_utf16) else text_utf16
-    return text_final, []
-
-
-def extreure_pdf_i_imatges(dades_bytes):
-    textos = []
-    imatges = []
-    try:
-        reader = PdfReader(io.BytesIO(dades_bytes))
-        for page in reader.pages[:15]:
-            t = page.extract_text() or ""
-            if t.strip():
-                textos.append(t.strip())
-            try:
-                for img_file in getattr(page, "images", []):
-                    img_ok = validar_imatge(img_file.data, getattr(img_file, "name", ""))
-                    if img_ok:
-                        imatges.append(img_ok)
-            except Exception:
-                pass
-    except Exception as e:
-        print(f"Avís llegint PDF: {e}")
-    return "\n\n".join(textos), imatges
-
-
-def extreure_docx_i_imatges(dades_bytes):
-    blocs = []
-    imatges = []
-    try:
-        doc = Document(io.BytesIO(dades_bytes))
-        for p in doc.paragraphs:
-            if p.text.strip():
-                blocs.append(p.text.strip())
-        for table in doc.tables:
-            for row in table.rows:
-                celles = [c.text.strip() for c in row.cells if c.text.strip()]
-                if celles:
-                    blocs.append(" | ".join(celles))
-    except Exception as e:
-        print(f"Avís llegint text DOCX: {e}")
+def _raspar_una_sala_teatre(sala_cfg, fechas_objetivo):
+    url_base = sala_cfg["url_llistat"]
+    dominis_ok = {d.lower() for d in sala_cfg.get("dominis", [])}
+    filtres = [p.lower() for p in sala_cfg.get("paraules_url", [])]
+    ignorar = [p.lower() for p in sala_cfg.get("ignorar_url", [])]
 
     try:
-        with zipfile.ZipFile(io.BytesIO(dades_bytes)) as zf:
-            for nom in zf.namelist():
-                if nom.startswith("word/media/"):
-                    img_ok = validar_imatge(zf.read(nom), nom)
-                    if img_ok:
-                        imatges.append(img_ok)
-    except Exception as e:
-        print(f"Avís extraient imatges DOCX: {e}")
-
-    return "\n".join(blocs), imatges
-
-
-def extreure_odt_i_imatges(dades_bytes):
-    blocs = []
-    imatges = []
-    try:
-        with zipfile.ZipFile(io.BytesIO(dades_bytes)) as zf:
-            if "content.xml" in zf.namelist():
-                root = ET.fromstring(zf.read("content.xml"))
-                for elem in root.iter():
-                    tag_local = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
-                    if tag_local in ("p", "h"):
-                        text_bloc = "".join(elem.itertext()).strip()
-                        if text_bloc:
-                            blocs.append(text_bloc)
-            for nom in zf.namelist():
-                if nom.startswith("Pictures/") and not nom.endswith("/"):
-                    img_ok = validar_imatge(zf.read(nom), nom)
-                    if img_ok:
-                        imatges.append(img_ok)
-    except Exception as e:
-        print(f"Avís llegint ODT: {e}")
-
-    return "\n".join(blocs), imatges
-
-
-def extreure_imatges_html(html_body, forcar_editor=False):
-    imatges_portada = []
-    imatges_lectura = []
-    if not html_body:
-        return imatges_portada, imatges_lectura
-    soup = BeautifulSoup(html_body, "html.parser")
-    urls_candidates = []
-
-    for img_tag in soup.find_all("img"):
-        u = _url_imatge_de_tag(img_tag)
-        alt_text = img_tag.get("alt", "")
-        if u and (forcar_editor or not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR)):
-            urls_candidates.append(u)
-
-    for a_tag in soup.find_all("a", href=True):
-        href = a_tag["href"].strip()
-        if href.lower().split("?")[0].endswith(EXTENSIONS_IMATGE):
-            urls_candidates.append(href)
-
-    vistes = set()
-    for u in urls_candidates:
-        if u in vistes:
-            continue
-        vistes.add(u)
-        img_lec = _descarregar_imatge_url(u, mode_lectura=True, forcar_editor=forcar_editor)
-        if img_lec:
-            print(f"  [IMG HTML] Trobada: {u[:80]} ({img_lec['ample']}x{img_lec['alt']} px)")
-            imatges_lectura.append(img_lec)
-            img_por = _descarregar_imatge_url(
-                u,
-                mode_lectura=False,
-                es_inline_email=not forcar_editor,
-                forcar_editor=forcar_editor,
-            )
-            if img_por:
-                imatges_portada.append(img_por)
-        if len(imatges_lectura) >= 3:
-            break
-    return imatges_portada, imatges_lectura
-
-
-def extreure_enllacos_utils(html_body, text_body):
-    candidates = []
-    if html_body:
-        soup = BeautifulSoup(html_body, "html.parser")
-        for a in soup.find_all("a", href=True):
-            href = a["href"].strip()
-            anchor_txt = a.get_text(" ", strip=True).lower()
-            parent_txt = (a.parent.get_text(" ", strip=True).lower() if a.parent else "")
-            if any(t in anchor_txt for t in TEXTOS_ENLLAC_IGNORAR):
-                continue
-            if href.startswith(("http://", "https://")):
-                low_href = href.lower()
-                es_nota_profunda = any(
-                    k in low_href for k in (
-                        "/content/", "assetentryid", "/noticia", "/noticies",
-                        "/actualitat", "/nota-premsa", "/cultura/", "/node/"
-                    )
-                )
-                es_prioritari = any(t in f"{anchor_txt} {parent_txt[:120]}" for t in TEXTOS_ENLLAC_PRIORITARIS)
-                prioritat = 0 if es_nota_profunda else (1 if es_prioritari else 2)
-                candidates.append((prioritat, href))
-    if text_body:
-        trobades = re.findall(r"https?://[^\s<>\"'\)\]]+", text_body)
-        for u in trobades:
-            low_u = u.lower()
-            es_nota_profunda = any(
-                k in low_u for k in (
-                    "/content/", "assetentryid", "/noticia", "/noticies",
-                    "/actualitat", "/nota-premsa", "/cultura/", "/node/"
-                )
-            )
-            candidates.append((0 if es_nota_profunda else 3, u))
-
-    candidates.sort(key=lambda x: x[0])
-
-    netes = []
-    vistes = set()
-    for _, u in candidates:
-        u_clean = netejar_url_tracking(u.rstrip(".,;:)"))
-        low = u_clean.lower()
-        if not u_clean or u_clean in vistes:
-            continue
-        if any(dom in low for dom in DOMINIS_ENLLAC_IGNORAR):
-            continue
-        if any(par in low for par in PARAULES_ENLLAC_IGNORAR):
-            continue
-        if low.split("?")[0].endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".css", ".js")):
-            continue
-        vistes.add(u_clean)
-        netes.append(u_clean)
-    return netes[:3]
-
-
-def _localitzar_contenidor_article(soup, url):
-    parsed = urlparse(url)
-    qs = parse_qs(parsed.query)
-    asset_id = (qs.get("p_r_p_assetEntryId") or [parsed.fragment or ""])[0].strip()
-    if asset_id and asset_id.isdigit():
-        anchor = soup.find(id=asset_id)
-        if anchor:
-            parent_asset = anchor.find_parent(class_=re.compile(r"asset-full-content|asset-abstract|portlet-body"))
-            if parent_asset:
-                return parent_asset
-
-    full_liferay = soup.select_one(".asset-full-content")
-    if full_liferay:
-        return full_liferay
-
-    for selector in (
-        ".node__content", ".field--name-body", ".journal-content-article",
-        ".asset-content", ".entry-content", ".post-content", "article", "main", "#main-content"
-    ):
-        bloc = soup.select_one(selector)
-        if bloc and len(bloc.get_text(strip=True)) > 120:
-            return bloc
-
-    return soup.body or soup
-
-
-def _recollir_urls_imatge_zona(zona, base_url):
-    candidates = []
-
-    carrusels = zona.select(
-        "[class*='carousel'], [class*='carrusel'], [class*='slider'], "
-        "[class*='swiper'], [class*='slick'], [class*='galeria'], [class*='gallery'], figure"
-    )
-    zones_ordre = list(carrusels) + [zona]
-
-    for bloc in zones_ordre:
-        for img_tag in bloc.find_all("img"):
-            u = _url_imatge_de_tag(img_tag, base_url=base_url)
-            alt_text = img_tag.get("alt", "")
-            if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
-                candidates.append(u)
-
-        for source_tag in bloc.find_all("source"):
-            u_s = _url_imatge_de_tag(source_tag, base_url=base_url)
-            if u_s and not any(p in u_s.lower() for p in PARAULES_IMATGE_IGNORAR):
-                candidates.append(u_s)
-
-        for a_tag in bloc.find_all("a", href=True):
-            href = urljoin(base_url, a_tag["href"].strip())
-            low = href.lower().split("?")[0]
-            if (
-                low.endswith(EXTENSIONS_IMATGE)
-                or "/documents/" in low
-                or "/o/adaptive-media/" in low
-                or "/image/journal/" in href.lower()
-                or "/sites/default/files/" in low
-            ):
-                if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
-                    candidates.append(href)
-
-        for elem_bg in bloc.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
-            m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
-            if m_bg and m_bg.group(1):
-                u_bg = urljoin(base_url, m_bg.group(1).strip())
-                if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
-                    candidates.append(u_bg)
-
-    return candidates
-
-
-def _recollir_urls_liferay_html_brut(raw_html, base_url):
-    if not raw_html:
-        return []
-    html_unescaped = html_lib.unescape(raw_html).replace("\\/", "/")
-    troballes = re.findall(
-        r"""(?:https?://[^"'<>\\]+)?(?:/documents/(?:d/[^"'<>\\]+|\d+/\d+/[^"'<>\\]+)|/o/adaptive-media/image/[^"'<>\\]+|/image/journal/article\?[^"'<>\s\\]+)""",
-        html_unescaped,
-        flags=re.IGNORECASE,
-    )
-    candidates = []
-    for raw_u in troballes:
-        u_clean = raw_u.strip().replace(" ", "%20")
-        u_abs = urljoin(base_url, u_clean)
-        low = u_abs.lower()
-        if any(p in low for p in PARAULES_IMATGE_IGNORAR):
-            continue
-        if low.split("?")[0].endswith((".pdf", ".doc", ".docx", ".zip", ".mp3", ".mp4", ".css", ".js")):
-            continue
-        candidates.append(u_abs)
-    return list(dict.fromkeys(candidates))
-
-
-def llegir_enllac_nota_premsa(url):
-    try:
-        r = _peticio_http_externa(url, timeout=22)
+        r = _peticio_get_segura(url_base, timeout=(12, 20))
         if r.status_code != 200:
-            print(f"  [ENLLAÇ] Resposta HTTP {r.status_code} a {url[:80]}")
-            return "", []
+            return sala_cfg, ""
 
-        ctype = (r.headers.get("Content-Type") or "").lower()
-        if "application/pdf" in ctype or url.lower().split("?")[0].endswith(".pdf"):
-            txt_pdf, imgs_pdf = extreure_pdf_i_imatges(r.content)
-            print(f"  [ENLLAÇ PDF] Extret: {len(txt_pdf)} caràcters | Imatges: {len(imgs_pdf)}")
-            return txt_pdf[:12000], imgs_pdf
-
-        raw_html = r.text
-        urls_brut_liferay = _recollir_urls_liferay_html_brut(raw_html, url)
-
-        soup = BeautifulSoup(raw_html, "html.parser")
-        imatges_web = []
-        vistos_hash = set()
-        urls_provades = set()
-
-        def afegir_si_valida(img_url, origen, prioritat_web=1):
-            if not img_url or img_url in urls_provades or len(imatges_web) >= 5:
-                return
-            urls_provades.add(img_url)
-            img_ok = _descarregar_imatge_url(img_url, referer=url, mode_lectura=False)
-            if img_ok and img_ok["hash"] not in vistos_hash:
-                vistos_hash.add(img_ok["hash"])
-                img_ok["prioritat_web"] = prioritat_web
-                print(f"  [{origen}] Trobada: {img_url[:85]} ({img_ok['ample']}x{img_ok['alt']} px)")
-                imatges_web.append(img_ok)
-
-        meta_urls = []
-        for prop in (("property", "og:image"), ("name", "twitter:image")):
-            meta_img = soup.find("meta", attrs={prop[0]: prop[1]})
-            if meta_img and meta_img.get("content"):
-                u_meta = urljoin(url, meta_img["content"].strip())
-                if not any(p in u_meta.lower() for p in PARAULES_IMATGE_IGNORAR):
-                    meta_urls.append(u_meta)
-
-        for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "aside", "form"]):
+        soup = BeautifulSoup(r.text, "html.parser")
+        for tag in soup(["script", "style", "nav", "footer", "noscript", "dialog"]):
             tag.decompose()
-        for lateral in soup.select(
-            "[class*='header'], [class*='footer'], [class*='navbar'], [class*='menu'], "
-            "[class*='breadcrumb'], [class*='cookie'], [class*='share'], [class*='sidebar'], "
-            "[class*='lateral'], [id*='sidebar'], [class*='social'], [class*='related'], "
-            "[class*='relacionad'], [class*='altres-noticies'], [class*='otras-noticias']"
-        ):
-            lateral.decompose()
+        for soroll in soup.select("[class*='cookie'], [id*='cookie'], [class*='gdpr'], [role='dialog']"):
+            soroll.decompose()
 
-        contenidor = _localitzar_contenidor_article(soup, url)
+        text_llistat = "\n".join(
+            l.strip() for l in soup.get_text("\n", strip=True).splitlines() if len(l.strip()) > 2
+        )[:5000]
 
-        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:12]:
-            afegir_si_valida(u, "IMG WEB article", prioritat_web=0)
+        enllacos = []
+        for a in soup.find_all("a", href=True):
+            href_abs = urljoin(url_base, a["href"].strip()).split("#")[0]
+            low = href_abs.lower()
+            if not href_abs.startswith(("http://", "https://")):
+                continue
+            if urlparse(href_abs).netloc.lower() not in dominis_ok:
+                continue
+            if href_abs.rstrip("/") == url_base.rstrip("/"):
+                continue
+            if any(bad in low for bad in ignorar):
+                continue
+            if filtres and not any(f in low for f in filtres):
+                continue
+            if _url_fora_finestra(href_abs, fechas_objetivo):
+                continue
+            if href_abs not in enllacos:
+                enllacos.append(href_abs)
 
-        if not imatges_web and urls_brut_liferay:
-            for u in urls_brut_liferay[:14]:
-                afegir_si_valida(u, "IMG WEB carrusel", prioritat_web=0)
+        fitxes_txt = []
+        for url_fitxa in enllacos[:12]:
+            txt = extraer_ficha_web(url_fitxa, max_chars=2200)
+            if len(txt) >= 100:
+                fitxes_txt.append(f"[FITXA OFICIAL: {url_fitxa}]\n{txt}")
+            time.sleep(0.3)
 
-        cos_general = soup.select_one("main, #main-content") or soup.body or soup
-        if not imatges_web and cos_general is not contenidor:
-            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:12]:
-                afegir_si_valida(u, "IMG WEB pàgina", prioritat_web=1)
-
-        if not imatges_web:
-            for u_meta in meta_urls:
-                afegir_si_valida(u_meta, "IMG WEB meta", prioritat_web=2)
-
-        text = contenidor.get_text(separator="\n", strip=True)
-        linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
-        text_final = "\n".join(linies)[:12000]
-        print(f"  [ENLLAÇ] Text extret: {len(text_final)} caràcters | Imatges vàlides: {len(imatges_web)}")
-        return text_final, imatges_web
+        if fitxes_txt:
+            return sala_cfg, "\n\n".join(fitxes_txt)
+        if len(text_llistat) > 180:
+            return sala_cfg, f"[CARTELLERA GENERAL: {url_base}]\n{text_llistat}"
+        return sala_cfg, ""
     except Exception as e:
-        print(f"  Avís llegint enllaç {url}: {e}")
-        return "", []
+        print(f"  Avís cartellera teatre {sala_cfg['nom']}: {str(e)[:60]}")
+        return sala_cfg, ""
 
 
-def parsejar_correu(raw_bytes, forcar_editor=False):
-    if isinstance(raw_bytes, str):
-        raw_bytes = raw_bytes.encode("utf-8", errors="replace")
-    msg = email.message_from_bytes(raw_bytes)
-    assumpte = decodificar_capcalera(msg.get("Subject"))
-    remitent = decodificar_capcalera(msg.get("From"))
-    totes_capcaleres = "\n".join(
-        f"{k}: {decodificar_capcalera(v)}" for k, v in msg.items()
-    )
-    es_editor = forcar_editor or es_correu_editor(totes_capcaleres)
-    web_remitent = extreure_web_del_remitent(remitent)
-    data_str = msg.get("Date", "")
-    message_id = (msg.get("Message-ID") or "").strip()
+def extreure_cartelleres_teatre_directes(fechas_objetivo):
+    print(f"Explorant en paral·lel {len(FONTS_DIRECTES_TEATRE)} cartelleres teatrals directes...")
+    blocs = []
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futurs = {executor.submit(_raspar_una_sala_teatre, s, fechas_objetivo): s for s in FONTS_DIRECTES_TEATRE}
+        for futur in as_completed(futurs):
+            sala_cfg, contingut = futur.result()
+            if contingut:
+                print(f"  -> {sala_cfg['nom']} ({sala_cfg['municipi']}): OK ({len(contingut)} caràcters)")
+                blocs.append(f"=== SALA TEATRAL: {sala_cfg['nom']} ({sala_cfg['municipi']}) | WEB: {sala_cfg['url_llistat']} ===\n{contingut}")
+    return "\n\n".join(blocs)
 
-    if es_editor:
-        print("  [SISTEMA D'EDICIÓ — PUBLICACIÓ OBLIGATÒRIA] Correu de hola@salseoapp.com: zero filtres aplicats.")
 
-    text_pla = []
-    text_html = []
-    adjunts_text = []
-    adjunts_raw = []
-    pdfs_escanejats = []
-    imatges_adjunts = []
-    imatges_inline_correu = []
-    imatges_lectura_adjunts = []
-    imatges_lectura_inline = []
-
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
-        content_type = (part.get_content_type() or "").lower()
-        disposition = (part.get("Content-Disposition") or "").lower()
-        content_id = (part.get("Content-ID") or "").strip()
-        filename = _obtenir_nom_fitxer_part(part)
-        filename_low = filename.lower()
-        es_attachment = ("attachment" in disposition) or bool(filename)
-        payload = part.get_payload(decode=True)
-        if not payload:
-            continue
-
-        if content_type == "text/plain" and not es_attachment:
-            charset = part.get_content_charset() or "utf-8"
-            text_pla.append(payload.decode(charset, errors="replace"))
-        elif content_type == "text/html" and not es_attachment:
-            charset = part.get_content_charset() or "utf-8"
-            text_html.append(payload.decode(charset, errors="replace"))
-
-        elif content_type == "application/pdf" or filename_low.endswith(".pdf"):
-            txt_pdf, imgs_pdf = extreure_pdf_i_imatges(payload)
-            imatges_adjunts.extend(imgs_pdf)
-            if len(txt_pdf.strip()) >= 80:
-                print(f"  [ADJUNT PDF] Llegit: '{filename or 'document.pdf'}' ({len(txt_pdf)} caràcters, {len(imgs_pdf)} imatge/s)")
-                adjunts_raw.append(txt_pdf.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf[:12000]}")
-            else:
-                print(f"  [ADJUNT PDF ESCANEJAT] '{filename or 'document.pdf'}' enviat a lectura visual")
-                pdfs_escanejats.append(payload)
-
-        elif (
-            content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            or filename_low.endswith(".docx")
-        ):
-            txt_doc, imgs_doc = extreure_docx_i_imatges(payload)
-            imatges_adjunts.extend(imgs_doc)
-            if txt_doc.strip():
-                print(f"  [ADJUNT DOCX] Llegit: '{filename or 'document.docx'}' ({len(txt_doc)} caràcters, {len(imgs_doc)} imatge/s)")
-                adjunts_raw.append(txt_doc.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:12000]}")
-
-        elif content_type == "application/msword" or filename_low.endswith(".doc"):
-            txt_doc_old, imgs_doc_old = extreure_doc_binari(payload)
-            imatges_adjunts.extend(imgs_doc_old)
-            if txt_doc_old.strip():
-                print(f"  [ADJUNT DOC] Llegit: '{filename or 'document.doc'}' ({len(txt_doc_old)} caràcters)")
-                adjunts_raw.append(txt_doc_old.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT DOC ({filename or 'document.doc'}) ---\n{txt_doc_old[:12000]}")
-
-        elif (
-            content_type == "application/vnd.oasis.opendocument.text"
-            or filename_low.endswith(".odt")
-        ):
-            txt_odt, imgs_odt = extreure_odt_i_imatges(payload)
-            imatges_adjunts.extend(imgs_odt)
-            if txt_odt.strip():
-                print(f"  [ADJUNT ODT] Llegit: '{filename or 'document.odt'}' ({len(txt_odt)} caràcters, {len(imgs_odt)} imatge/s)")
-                adjunts_raw.append(txt_odt.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:12000]}")
-
-        elif content_type in ("text/rtf", "application/rtf") or filename_low.endswith(".rtf"):
-            txt_rtf = extreure_rtf(payload)
-            if txt_rtf.strip():
-                print(f"  [ADJUNT RTF] Llegit: '{filename or 'document.rtf'}' ({len(txt_rtf)} caràcters)")
-                adjunts_raw.append(txt_rtf.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT RTF ({filename or 'document.rtf'}) ---\n{txt_rtf[:12000]}")
-
-        elif (
-            (content_type == "text/plain" and es_attachment)
-            or filename_low.endswith((".txt", ".md", ".csv", ".text"))
-        ):
-            charset = part.get_content_charset()
-            txt_adj = extreure_text_pla_bytes(payload, charset_hint=charset)
-            if txt_adj.strip():
-                print(f"  [ADJUNT TXT] Llegit: '{filename or 'nota.txt'}' ({len(txt_adj)} caràcters)")
-                adjunts_raw.append(txt_adj.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT TEXT ({filename or 'nota.txt'}) ---\n{txt_adj[:12000]}")
-
-        elif (content_type == "text/html" and es_attachment) or filename_low.endswith((".html", ".htm")):
-            html_adj = extreure_text_pla_bytes(payload, charset_hint=part.get_content_charset())
-            txt_html_adj = BeautifulSoup(html_adj, "html.parser").get_text("\n", strip=True)
-            if txt_html_adj.strip():
-                print(f"  [ADJUNT HTML] Llegit: '{filename or 'document.html'}' ({len(txt_html_adj)} caràcters)")
-                adjunts_raw.append(txt_html_adj.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_adj[:12000]}")
-
-        elif content_type.startswith("image/") or filename_low.endswith(EXTENSIONS_IMATGE):
-            te_nom_real_foto = (
-                bool(filename)
-                and not re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low)
-                and not any(p in filename_low for p in PARAULES_IMATGE_IGNORAR)
-            )
-            es_inline_plantilla = (not te_nom_real_foto) and (
-                "inline" in disposition
-                or bool(content_id)
-                or not filename
-                or bool(re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low))
-            )
-
-            img_lec = validar_imatge(
-                payload,
-                filename,
-                mode_lectura=True,
-                es_inline_email=es_inline_plantilla and not es_editor,
-                forcar_editor=es_editor,
-            )
-            img_por = validar_imatge(
-                payload,
-                filename,
-                mode_lectura=False,
-                es_inline_email=es_inline_plantilla and not es_editor,
-                forcar_editor=es_editor,
-            )
-
-            if img_lec:
-                if es_inline_plantilla and not es_editor:
-                    imatges_lectura_inline.append(img_lec)
-                else:
-                    imatges_lectura_adjunts.append(img_lec)
-
-            if img_por:
-                if es_inline_plantilla and not es_editor:
-                    print(f"  [IMG INLINE CORREU] Detectada: '{filename or content_type}' ({img_por['ample']}x{img_por['alt']} px)")
-                    imatges_inline_correu.append(img_por)
-                else:
-                    print(f"  [IMG ADJUNT REAL] Trobada: '{filename or content_type}' ({img_por['ample']}x{img_por['alt']} px)")
-                    imatges_adjunts.append(img_por)
-            elif img_lec:
-                print(f"  [IMG LECTURA/COMUNICAT] Trobada per llegir text: '{filename or content_type}' ({img_lec['ample']}x{img_lec['alt']} px)")
-
-    cos_text = "\n".join(text_pla).strip()
-    cos_html = "\n".join(text_html).strip()
-    if not cos_text and cos_html:
-        soup = BeautifulSoup(cos_html, "html.parser")
-        cos_text = soup.get_text(separator="\n", strip=True)
-
-    enllacos = extreure_enllacos_utils(cos_html, cos_text)
-    textos_web = []
-    imatges_web = []
-    for u in enllacos:
-        if _es_url_index_generic(u):
-            continue
-        print(f"  Llegint enllaç extern del correu: {u}")
-        txt_web, imgs_web = llegir_enllac_nota_premsa(u)
-        if txt_web:
-            textos_web.append(f"--- CONTINGUT ENLLAÇ ({u}) ---\n{txt_web}")
-        if imgs_web:
-            imatges_web.extend(imgs_web)
-
-    imatges_html = list(imatges_inline_correu)
-    imatges_lectura_html = list(imatges_lectura_inline)
-    if not imatges_adjunts and not imatges_web and cos_html:
-        imgs_h_por, imgs_h_lec = extreure_imatges_html(cos_html, forcar_editor=es_editor)
-        imatges_html.extend(imgs_h_por)
-        imatges_lectura_html.extend(imgs_h_lec)
-
-    criteri_adjunts = lambda x: (x.get("nativa_horitzontal", False), x.get("area_orig", x["ample"] * x["alt"]))
-    criteri_web = lambda x: (-x.get("prioritat_web", 1), x.get("nativa_horitzontal", False), x.get("area_orig", x["ample"] * x["alt"]))
-
-    imatges_adjunts.sort(key=criteri_adjunts, reverse=True)
-    imatges_web.sort(key=criteri_web, reverse=True)
-    imatges_html.sort(key=criteri_adjunts, reverse=True)
-
-    candidates_ordenades = imatges_adjunts + imatges_web + imatges_html
-    uniques = []
-    vistos_hash = set()
-    for im in candidates_ordenades:
-        if im["hash"] not in vistos_hash:
-            vistos_hash.add(im["hash"])
-            uniques.append(im)
-    imatges_finals = uniques[:1]
-
-    candidates_lectura = imatges_lectura_adjunts + imatges_lectura_html + imatges_web
-    uniques_lectura = []
-    vistos_hash_lec = set()
-    for im in candidates_lectura:
-        if im["hash"] not in vistos_hash_lec:
-            vistos_hash_lec.add(im["hash"])
-            uniques_lectura.append(im)
-    imatges_lectura_finals = uniques_lectura[:3]
-
-    if imatges_finals:
-        print(f"  [IMG DESTACADA] Seleccionada única imatge: {imatges_finals[0]['ample']}x{imatges_finals[0]['alt']} px")
+def extreure_cartelleres_directes(tipo, fechas_objetivo):
+    if tipo == "literatura_semana":
+        fonts = [
+            ("FUNDACIÓ MALLORCA LITERÀRIA (web oficial: https://www.mallorcaliteraria.cat/ca/agenda)", "https://www.mallorcaliteraria.cat/ca/agenda"),
+        ]
     else:
-        print("  [IMG] Cap imatge de portada detectada en aquest correu.")
+        fonts = [
+            ("AUDITORIUM DE PALMA (web oficial: https://auditoriumpalma.com/ca/)", "https://auditoriumpalma.com/ca/"),
+            ("YOUTHING (només dades objectives, PROHIBIT citar o enllaçar youthing.es)", "https://youthing.es/"),
+        ]
+        if tipo in ("sabado", "domingo", "suplement_diumenge"):
+            fonts.append(("FUNDACIÓ MALLORCA LITERÀRIA (web oficial: https://www.mallorcaliteraria.cat/ca/agenda)", "https://www.mallorcaliteraria.cat/ca/agenda"))
 
-    return {
-        "message_id": message_id,
-        "assumpte": assumpte,
-        "remitent": remitent,
-        "es_editor": es_editor,
-        "web_remitent": web_remitent,
-        "data": data_str,
-        "cos_text": cos_text[:8000],
-        "adjunts_raw": "\n\n".join(adjunts_raw),
-        "adjunts_text": "\n\n".join(adjunts_text),
-        "textos_web": "\n\n".join(textos_web)[:15000],
-        "enllacos": [u for u in enllacos if not _es_url_index_generic(u)],
-        "imatges": imatges_finals,
-        "imatges_lectura": imatges_lectura_finals,
-        "pdfs_escanejats": pdfs_escanejats[:1],
-    }
+    blocs = []
+    for nom, url in fonts:
+        print(f"Llegint cartellera directa: {url}")
+        text = extraer_ficha_web(url, max_chars=7500)
+        if text:
+            print(f"  -> OK ({len(text)} caràcters). Mostra: {text[:150].replace(chr(10), ' ')}")
+            blocs.append(f"=== CARTELLERA DIRECTA: {nom} ===\n{text}")
+        else:
+            print(f"  -> BUIT: no s'ha pogut llegir text directe de {url}")
+
+    if tipo in ("teatro_semana", "sabado", "domingo", "suplement_diumenge"):
+        bloc_teatres = extreure_cartelleres_teatre_directes(fechas_objetivo)
+        if bloc_teatres:
+            blocs.append(bloc_teatres)
+
+    return "\n\n".join(blocs)
 
 
-def _construir_material_base(correu, incloure_avis_imatges=True):
-    enllacos_info = []
-    for u in correu.get("enllacos", []):
-        enllacos_info.append(f"- Enllaç explícit al correu: {u}")
-    if correu.get("web_remitent"):
-        enllacos_info.append(f"- Domini web del remitent: {correu['web_remitent']}")
-    bloc_enllacos = "\n".join(enllacos_info) if enllacos_info else "Cap enllaç extern detectat."
+def limpiar_y_formatear_html(html):
+    html = normalitzar_toponim_palma(html)
+    html = re.sub(r"^```html\s*", "", html.strip(), flags=re.IGNORECASE)
+    html = re.sub(r"\s*```$", "", html.strip())
+    html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
+    html = re.sub(r"\s*\[\d+(?:[\.,\s]+\d+)*\]", "", html)
+    soup = BeautifulSoup(html, "html.parser")
+    for p in list(soup.find_all("p")):
+        text_p = p.get_text(" ", strip=True)
+        if text_p and len(text_p) <= 220 and any(patro.search(text_p) for patro in PATRONS_FARCIMENT_INSTITUCIONAL):
+            p.decompose()
+    for a in soup.find_all("a"):
+        a["target"] = "_blank"
+        a["rel"] = "noopener noreferrer"
+    return str(soup)
 
-    avis_imatges = ""
-    if incloure_avis_imatges and correu.get("imatges_lectura"):
-        avis_imatges = (
-            f"\n--- IMATGES ADJUNTES PER LLEGIR ({len(correu['imatges_lectura'])}) ---\n"
-            "ATENCIÓ: S'adjunten imatges/cartells/comunicats del correu. Llegeix-ne TOT el text visible.\n"
+
+def configurar_formato(tipo):
+    hoy = datetime.now()
+    if tipo == "sabado":
+        dias = (5 - hoy.weekday()) % 7
+        f = hoy + timedelta(days=dias)
+        return (
+            f"Agenda cultural del dissabte {f.strftime('%d/%m/%Y')} a Mallorca",
+            f"Redacta una agenda cultural molt extensa, rica i detallada per al dissabte {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell dissabte).",
+            [f]
         )
-
-    return (
-        f"REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR: {correu['remitent']}\n"
-        f"ASSUMPTE: {correu['assumpte']}\n"
-        f"DATA_ENVIAMENT_EMAIL_IGNORAR: {correu['data']}\n\n"
-        f"--- ENLLAÇOS I WEB DEL REMITENT ---\n{bloc_enllacos}\n"
-        f"{avis_imatges}\n"
-        f"--- COS DEL MISSATGE ---\n{correu['cos_text']}\n\n"
-        f"{correu['adjunts_text']}\n\n"
-        f"{correu['textos_web']}"
-    ).strip()
-
-
-def _adjuntar_parts_multimodals(contents, correu, paraules_font=0):
-    # Si ja hi ha text suficient (>= 120 paraules), no enviam les fotos a l'API d'IA per estalviar tokens
-    if paraules_font < 120:
-        imgs_per_llegir = correu.get("imatges_lectura") or correu.get("imatges") or []
-        for im in imgs_per_llegir[:3]:
-            contents.append(
-                types.Part.from_bytes(
-                    data=im["bytes"],
-                    mime_type=im["mime"],
-                )
-            )
-    for pdf_bytes in correu.get("pdfs_escanejats", []):
-        contents.append(
-            types.Part.from_bytes(
-                data=pdf_bytes,
-                mime_type="application/pdf",
-            )
+    elif tipo == "domingo":
+        dias = (6 - hoy.weekday()) % 7
+        f = hoy + timedelta(days=dias)
+        return (
+            f"Agenda cultural del diumenge {f.strftime('%d/%m/%Y')} a Mallorca",
+            f"Redacta una agenda cultural molt extensa, rica i detallada per al diumenge {f.strftime('%d/%m/%Y')} a Mallorca. Descarta qualsevol acte que no tingui lloc aquell dia (llevat d'exposicions vigents aquell diumenge).",
+            [f]
         )
-
-
-def _processar_cronica_integra(correu, autor_cfg, entrades_existents_wp):
-    text_original = _obtenir_text_original_cronica(correu)
-    if len(re.findall(r"\b\w+\b", text_original)) < 15 and not correu["pdfs_escanejats"]:
-        return {
-            "es_noticia_cultural_mallorca": False,
-            "motiu_descart": f"Crònica de {autor_cfg['nom_canon']} sense text suficient",
-        }
-
-    prompt_seo_cronica = f"""
-Aquest text és una CRÒNICA CULTURAL original escrita per **{autor_cfg['nom_canon']}** per a UEP! Mallorca.
-Es publicarà íntegrament sense modificar el text de l'autor. La teva única tasca és generar les metadades SEO de Yoast:
-
-- `"titol"`: Si l'assumpte del correu o la primera línia de la crònica ja és un titular clar de l'obra/espectacle/pel·lícula/concert, respecta'l fidelment (sense paraules com "Crònica:" o "Adjunt" davant, màxim 75 caràcters). Si no n'hi ha, proposa un titular periodístic fidel al text (màxim 65 caràcters).
-- `"categoria_slug"`: Una sola d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
-- `"frase_clau"`: Paraula o frase clau SEO de 2 a 4 paraules que aparegui al text original (respectant l'idioma en què estigui escrita la crònica).
-- `"metadescripcio"`: Meta descripció SEO de màxim 140 caràcters en el mateix idioma de la crònica que inclogui la `frase_clau`.
-- `"etiquetes"`: Llista de 3 a 5 etiquetes rellevants (incloent el nom de l'autor "{autor_cfg['nom_canon']}" i protagonistes/espais).
-"""
-    material_cronica = (
-        f"AUTOR: {autor_cfg['nom_canon']}\n"
-        f"ASSUMPTE: {correu['assumpte']}\n\n"
-        f"{text_original[:15000]}"
-    )
-    contents = [material_cronica]
-    for pdf_bytes in correu["pdfs_escanejats"]:
-        contents.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
-
-    try:
-        resp, _ = generar_amb_fallback(
-            MODELS_CLASSIFICACIO,
-            contents,
-            types.GenerateContentConfig(
-                system_instruction=prompt_seo_cronica,
-                temperature=0.1,
-                max_output_tokens=2048,
-                response_mime_type="application/json",
-                response_schema=SCHEMA_CRONICA,
-            )
+    elif tipo == "conciertos_semana":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Concerts de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Selecciona ÚNICAMENT concerts i música en directe entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta teatre i altres disciplines.",
+            fechas
         )
-        metadades = _parsejar_json_segur(resp.text)
-    except Exception as e:
-        print(f"  [CRÒNICA FALLBACK SEO] Error obtenint metadades ({e}); usant assumpte del correu.")
-        titol_fb = (correu.get("assumpte") or f"Crònica de {autor_cfg['nom_canon']}").strip()[:70]
-        metadades = {
-            "categoria_slug": "cultura",
-            "titol": titol_fb,
-            "frase_clau": titol_fb[:35],
-            "metadescripcio": titol_fb[:135],
-            "etiquetes": [autor_cfg["nom_canon"], "Cultura", "Mallorca"],
-        }
-
-    titol_final = (metadades.get("titol") or correu["assumpte"]).strip()
-
-    titol_norm = _normalitzar_sense_accents(titol_final)
-    for ent in entrades_existents_wp:
-        titol_ent = _normalitzar_sense_accents(re.sub(r"^\[\d{4}-\d{2}-\d{2}\]\s*", "", ent).split(" — ")[0])
-        if titol_norm and titol_ent and titol_norm == titol_ent:
-            return {
-                "es_noticia_cultural_mallorca": False,
-                "motiu_descart": f"Crònica '{titol_final}' ja publicada exactament amb aquest titular",
-            }
-
-    html_integre = _convertir_cronica_a_html_integre(text_original, titol_entrada=titol_final)
-
-    wp_author_id = obtenir_id_usuari_wp(autor_cfg)
-    if wp_author_id:
-        print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (Usuari WP ID: {wp_author_id}) | Text íntegre ({comptar_paraules_html(html_integre)} paraules)")
-    else:
-        print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (AVÍS: no s'ha trobat usuari a WordPress; es publicarà amb usuari per defecte)")
-
-    metadades["es_noticia_cultural_mallorca"] = True
-    metadades["es_embargada"] = False
-    metadades["es_cronica_integra"] = True
-    metadades["autor_nom"] = autor_cfg["nom_canon"]
-    metadades["wp_author_id"] = wp_author_id
-    metadades["contingut_html"] = html_integre
-    metadades["esdeveniment_data_iso"] = ""
-    metadades["esdeveniment_hora_iso"] = ""
-    metadades["esdeveniment_lloc"] = ""
-    return metadades
-
-
-def _processar_correu_editor(material_base, correu, paraules_font):
-    prompt_editor = """
-Aquest correu prové directament del sistema d'edició d'UEP! Mallorca (`hola@salseoapp.com`).
-Es publicarà OBLIGATÒRIAMENT sense passar per cap filtre.
-Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades editorials en català:
-
-- **Titular periodístic (`"titol"`):** Redacta un titular periodístic clar en català de màxim 65 caràcters fidel al contingut enviat.
-- **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
-- **Meta descripció (`"metadescripcio"`):** Màxim 140 caràcters en català incloent la `frase_clau` (2 a 4 paraules).
-- **Categoria (`"categoria_slug"`):** Tria la més adequada d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
-- **Etiquetes (`"etiquetes"`):** Genera entre 4 i 6 etiquetes rellevants en català.
-- **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
-  - PROHIBIT copiar mai la data/hora d'enviament del correu.
-  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si el text indica expressament un acte presencial a **MALLORCA**. Si no, deixa'ls buits `""`.
-"""
-    contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
-
-    try:
-        resp, _ = generar_amb_fallback(
-            MODELS_CLASSIFICACIO,
-            contents,
-            types.GenerateContentConfig(
-                system_instruction=prompt_editor,
-                temperature=0.15,
-                max_output_tokens=2048,
-                response_mime_type="application/json",
-                response_schema=SCHEMA_EDITOR,
-            )
+    elif tipo == "teatro_semana":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Teatre de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Selecciona ÚNICAMENT arts escèniques (teatre de text, dansa, circ, teatre familiar, musical teatral i monòlegs escènics) amb funció confirmada entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. DESCARTA ESTRICTAMENT concerts de música, tributs musicals, gales esportives i funcions fora d'aquests 7 dies (com les de 2027).",
+            fechas
         )
-        metadades = _parsejar_json_segur(resp.text)
-    except Exception as e:
-        print(f"  [EDITOR FALLBACK] Error obtenint metadades JSON ({e}); usant dades directes del correu.")
-        titol_fb = normalitzar_toponim_palma((correu.get("assumpte") or "Actualitat cultural a Mallorca").strip())[:65]
-        metadades = {
-            "categoria_slug": "cultura",
-            "titol": titol_fb,
-            "frase_clau": titol_fb[:35],
-            "metadescripcio": titol_fb[:135],
-            "etiquetes": ["Cultura", "Mallorca", "Palma"],
-            "esdeveniment_data_iso": "",
-            "esdeveniment_hora_iso": "",
-            "esdeveniment_lloc": "",
-        }
-
-    metadades["es_embargada"] = False
-    metadades["es_noticia_cultural_mallorca"] = True
-    metadades["es_editor"] = True
-    metadades["motiu_descart"] = ""
-
-    print(f"  [TITULAR EDITOR] {metadades.get('titol', '')}")
-
-    try:
-        html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=paraules_font)
-        num_paraules = comptar_paraules_html(html_article)
-        print(f"  [REDACCIÓ EDITOR] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
-    except Exception as e:
-        print(f"  [EDITOR FALLBACK COS] Error en redacció Gemini ({e}); publicant text íntegre del correu.")
-        text_brut = (correu.get("adjunts_raw") or correu.get("cos_text") or correu.get("textos_web") or "").strip()
-        paragrafs = [f"<p>{html_lib.escape(l.strip())}</p>" for l in text_brut.splitlines() if l.strip()]
-        html_article = "\n".join(paragrafs) or f"<p>{html_lib.escape(metadades.get('titol', ''))}</p>"
-
-    metadades["contingut_html"] = html_article
-    return metadades
-
-
-def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp, paraules_font=0):
-    entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:35])
-
-    prompt_fase1 = f"""
-Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
-
-LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
-- Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta** o un fitxer adjunt. Llegeix íntegrament tot el text visible abans de classificar.
-
-TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUBLICAR):
-- Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
-- Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
-
-TASCA 1 — FILTRATGE D'ACTES CULTURALS, LLENGUA CATALANA, COMUNICATS I NOVETATS:
-1) **DEFENSA DE LA LLENGUA CATALANA I REIVINDICACIONS LINGÜÍSTIQUES I CULTURALS (PRIORITAT EDITORIAL — ACCEPTAR I PUBLICAR SEMPRE):**
-   - S'accepten i es publiquen **TOTS** els comunicats, manifestos, mobilitzacions, concentracions, campanyes, resolucions, debats institucionals o accions en defensa de la **llengua catalana**, els drets lingüístics, l'ensenyament en català i la normalització lingüística a Mallorca i les Illes Balears (impulsats per entitats com l'**Obra Cultural Balear - OCB**, **Joves de Mallorca per la Llengua**, **Plataforma per la Llengua**, col·lectius docents, creadors o qualsevol agent social, cultural o institucional).
-   - **ENCARA QUE hi intervinguin partits polítics, institucions o polèmiques parlamentàries/municipals**, si el tema afecta el català, els drets lingüístics o la política cultural, **S'HA D'ACCEPTAR I PUBLICAR** (`"es_noticia_cultural_mallorca": true`, categoria `"cultura"` o la disciplina corresponent).
-2) **DESCARTA ÚNICAMENT LES CONVOCATÒRIES DE PREMSA I ELS ANUNCIS PURAMENT ADMINISTRATIUS DE SUBVENCIONS:**
-   - **Convocatòries de premsa / rodes de premsa / invitacions als mitjans:** Descarta qualsevol correu que sigui només un avís per a periodistes (*"Convocatòria de premsa"*, *"Convocatòria als mitjans"*, *"Roda de premsa"*, *"Atenció als mitjans"*).
-   - **Anuncis purament administratius de bases o terminis de subvencions:** Descarta un correu si tracta *exclusivament* d'obrir un termini administratiu de subvencions o paradistes. **PERÒ SI** la notícia presenta una publicació, guia didàctica, projecte de museïtzació, programació o activitat cultural i només esmenta de passada unes beques o premis associats, **ACCEPTA-LA I PUBLICA-LA** centrant-te en el projecte cultural.
-3) ACTES CULTURALS, FESTES POPULARS, TELEVISIÓ I COMUNICATS DEL SECTOR CULTURAL A MALLORCA:
-   - S'accepten els actes culturals, festius i televisius dirigits al públic general (concerts, teatre, dansa, exposicions, guies culturals, presentacions de llibres, cinema, acords audiovisuals, festes populars, campanades de Cap d'Any i retransmissions especials d'IB3 als pobles, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
-   - S'accepten també els **comunicats o posicionaments d'entitats, jurats i associacions culturals de Mallorca** (per exemple, comunicats de jurats de premis com els Ciutat de Palma, associacions d'artistes, comissaris, galeristes, músics, escriptors o gestors culturals de les Illes Balears).
-4) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA O LINGÜÍSTICA:
-   - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe amb Mallorca o amb la defensa del català**:
-     * Participació d'artistes, companyies, músics, escriptors, comissaris o creadors mallorquins o residents a Mallorca.
-     * Projectes, gires o exposicions impulsats, produïts o patrocinats per institucions o entitats de Mallorca.
-5) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA NACIONAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
-   - Grans premis i gales culturals de referència (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, Premi d'Honor de les Lletres Catalanes, etc.).
-   - Grans festivals o cites culturals de primer nivell (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid, etc.).
-   - Nomenaments, efemèrides o anuncis oficials d'institucions culturals de primer ordre (IEC, Acadèmia de Cinema, RAE, SGAE, Ministeri de Cultura, etc.) amb impacte cultural general.
-   - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats sense vinculació mallorquina, lingüística ni rellevància de primer ordre.
-6) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
-   - Publicació o llançament de **llibres concrets** amb títol, autoria i informació editorial (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`) o llançaments musicals (`"musica"`).
-
-CONTROL ESTRICTE DE DUPLICATS VS. ACTUALITZACIONS I NOVES ACCIONS (MOLT IMPORTANT):
-Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallorca:
-{entrades_wp_str}
-
-- **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet o comunicat ja publicat** sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa o un recordatori sense dades noves).
-- **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, reivindicació, certamen o polèmica ja tractat anteriorment a UEP! Mallorca.
-
-Descarta (`"es_noticia_cultural_mallorca": false`) si:
-- És una notícia embargada (`"es_embargada": true`).
-- És només una convocatòria de premsa, roda de premsa o tràmit administratiu de paradistes/subvencions sense projecte cultural públic.
-- És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
-- És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors**.
-- Tracta de política partidista **aliena a la cultura i a la llengua catalana** (baralles internes de partits, urbanisme, trànsit, pressupostos generals, successos, esports o economia sense relació amb la cultura ni amb el català).
-- És spam no cultural, factures, avisos tècnics/administratius o correus personals.
-- No conté informació llegible ni al text ni a cap imatge/PDF adjunt.
-
-TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
-- **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
-- **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
-- **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
-- **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
-  - PROHIBIT copiar mai la data/hora d'enviament del correu.
-  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
-"""
-    contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
-
-    resp, _ = generar_amb_fallback(
-        MODELS_CLASSIFICACIO,
-        contents,
-        types.GenerateContentConfig(
-            system_instruction=prompt_fase1,
-            temperature=0.15,
-            max_output_tokens=2048,
-            response_mime_type="application/json",
-            response_schema=SCHEMA_FASE1,
+    elif tipo == "exposiciones_semana":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Exposicions de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Selecciona ÚNICAMENT exposicions d'art, fotografia, escultura i inauguracions vigents o que obrin portes a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}. Descarta concerts, teatre i qualsevol espai de Menorca o Eivissa.",
+            fechas
         )
-    )
-    dades = _parsejar_json_segur(resp.text)
-    if dades.get("es_embargada"):
-        dades["es_noticia_cultural_mallorca"] = False
-        if not dades.get("motiu_descart"):
-            dades["motiu_descart"] = "Notícia embargada (prohibit publicar)"
-    return dades
-
-
-def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=0):
-    titol_ref = metadades.get("titol", "")
-    frase_clau = metadades.get("frase_clau", "")
-
-    prompt_redaccio = f"""
-Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
-Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text dels adjunts TXT, RTF, DOC, PDF, Word, ODT i de les imatges o cartells adjunts) i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
-
-REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
-- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original (text, adjunts o imatges adjuntes).
-- **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article. La llargada de la notícia ha de correspondre únicament a la quantitat de dades reals disponibles al material font (normalment entre 200 i 600 paraules).
-- **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
-- **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni `salseoapp.com`, ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
-- **Fidelitat absoluta als detalls:** Si el text, l'adjunt o la imatge esmenten exposicions concretes, artistes, comissaris, establiments, carrers, entitats signants o dates d'un cicle, han d'aparèixer TOTS amb exactitud.
-
-TRACTAMENT I ESTIL PERIODÍSTIC:
-- **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
-  * Si la notícia tracta sobre la defensa de la llengua catalana, drets lingüístics o reivindicacions culturals, exposa amb claredat i rigor les demandes, els arguments de les entitats o col·lectius implicats i el context institucional o social, sense diluir-ne el caràcter reivindicatiu amb fórmules burocràtiques.
-  * Si el correu és un nou comunicat, rèplica, actualització o nova fase sobre un assumpte cultural ja tractat prèviament, destaca des de la primera frase quin és el **nou fet, posicionament o decisió** que aporta aquest document.
-  * Si l'acte se celebra fora de Mallorca i compta amb artistes o institucions de Mallorca, destaca'ls des del primer paràgraf.
-  * Si es tracta d'un gran esdeveniment o premi cultural de rellevància nacional o internacional (com ara els Premis Goya, Premis Max, festivals estatals, etc.) sense participació mallorquina directa, enfoca el primer paràgraf directament en el fet noticiable nacional amb rigor periodístic.
-- **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
-- **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
-
-ESTRUCTURA HTML NETA:
-- Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr> i sense imatges ni peus de foto inserits).
-- **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4). Si la notícia és curta (menys de 220 paraules), no posis cap subtítol `<h2>`.
-- **Llistes dins del cos:** Si la nota detalla diverses cites futures o exposicions d'una temporada, pots presentar-les amb una llista clara `<ul><li><strong>Títol / Data:</strong> descripció...</li></ul>`.
-- **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
-- **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals i dates rellevants).
-- **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
-  * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
-  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, una gala de premis puntual, un concert únic, una sola funció teatral o una única presentació de llibre), ni tampoc si és un comunicat, novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació de manera natural dins dels paràgrafs de la notícia.
-- **Enllaç al web del remitent / entitat:** Revisa `ENLLAÇOS I WEB DEL REMITENT`. Si hi consta un enllaç explícit del correu o un domini web corporatiu del remitent, integra **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">nom de l'entitat o recurs</a>`) ancorat sobre una paraula o nom real dins d'una frase informativa. No creïs mai un paràgraf de tancament només per dir que la informació és al web. Si s'indica "Cap enllaç extern detectat.", no posis cap enllaç.
-
-Titular periodístic de referència: "{titol_ref}"
-"""
-    contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
-
-    resp, model_usat = generar_amb_fallback(
-        MODELS_REDACCIO,
-        contents,
-        types.GenerateContentConfig(
-            system_instruction=prompt_redaccio,
-            temperature=0.25,
-            max_output_tokens=4096,
+    elif tipo == "literatura_semana":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Presentacions de llibres i agenda literària a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Selecciona EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades literàries a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')}, i afegeix al final un bloc <h2> amb els darrers llibres recomanats o ressenyats a UEP! Mallorca (els elements marcats com a RECOMANACIÓ LITERÀRIA). DESCARTA RADICALMENT qualsevol obra de teatre, concert o acte anterior a avui ({fechas[0].strftime('%d/%m/%Y')}).",
+            fechas
         )
-    )
-    html_generat = (resp.text or "").strip()
-    return html_generat, model_usat
-
-
-def processar_amb_gemini(correu, entrades_existents_wp):
-    bloc_contingut_real = f"{correu['cos_text']} {correu['adjunts_text']} {correu['textos_web']}".strip()
-    paraules_font = len(re.findall(r"\b\w+\b", bloc_contingut_real))
-    material_base = _construir_material_base(correu, incloure_avis_imatges=(paraules_font < 120))
-
-    if correu.get("es_editor"):
-        return _processar_correu_editor(material_base, correu, paraules_font)
-
-    motiu_embargo = detectar_embargo_premsa(correu)
-    if motiu_embargo:
-        return {
-            "es_embargada": True,
-            "es_noticia_cultural_mallorca": False,
-            "motiu_descart": f"Notícia embargada detectada ('{motiu_embargo}') — prohibit publicar",
-        }
-
-    autor_cronica = detectar_autor_cronica(correu)
-    if autor_cronica:
-        return _processar_cronica_integra(correu, autor_cronica, entrades_existents_wp)
-
-    te_imatges_lectura = bool(correu.get("imatges_lectura") or correu.get("imatges"))
-    if paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
-        return {
-            "es_noticia_cultural_mallorca": False,
-            "motiu_descart": f"Contingut insuficient ({paraules_font} paraules; possible enllaç sense text accessible)",
-        }
-
-    metadades = _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp, paraules_font=paraules_font)
-    if metadades.get("es_embargada") or not metadades.get("es_noticia_cultural_mallorca"):
-        return metadades
-
-    print(f"  [TITULAR PERIODÍSTIC] {metadades.get('titol', '')}")
-
-    html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=paraules_font)
-    num_paraules = comptar_paraules_html(html_article)
-    print(f"  [REDACCIÓ] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
-
-    metadades["contingut_html"] = html_article
-    return metadades
-
-
-def pujar_imatge_wordpress(imatge_dict, titol_alt):
-    if not imatge_dict:
-        return None
-    slug_nom = re.sub(r"[^a-z0-9]+", "-", titol_alt.lower()).strip("-")[:45] or "premsa-uep"
-    nom_fitxer = f"{slug_nom}.{imatge_dict['ext']}"
-
-    r = peticio_wp(
-        "POST",
-        "/media",
-        files=(nom_fitxer, imatge_dict["bytes"], imatge_dict["mime"]),
-        data_form={"title": titol_alt, "alt_text": titol_alt},
-        timeout=(20, 45),
-    )
-    if r is not None and r.status_code in (200, 201):
-        dades_media = r.json()
-        media_id = dades_media.get("id")
-        print(f"  Imatge destacada pujada a WordPress (ID {media_id}, {imatge_dict['ample']}x{imatge_dict['alt']} px)")
-        return media_id
-
-    codi = r.status_code if r is not None else "sense resposta"
-    print(f"  Avís pujant imatge '{nom_fitxer}' (HTTP {codi})")
-    return None
+    elif tipo == "suplement_diumenge":
+        fechas = [hoy + timedelta(days=i) for i in range(7)]
+        return (
+            f"Suplement cultural de la setmana a Mallorca ({fechas[0].strftime('%d/%m')} - {fechas[-1].strftime('%d/%m/%Y')})",
+            f"Redacta un suplement cultural setmanal complet per a Mallorca entre el {fechas[0].strftime('%d/%m/%Y')} i el {fechas[-1].strftime('%d/%m/%Y')} estructurat obligatòriament en aquests 4 blocs <h2>: 1) Avanç destacat de la setmana (les cites principals de música, teatre, art i llibres), 2) Fires, mercats i cultura popular (fires als pobles, ball de bot, xeremiers, glosa i festes tradicionals), 3) Cultura en família (teatre infantil, contacontes a biblioteques i tallers per a infants) i 4) Convocatòries, premis i beques culturals obertes a les Illes Balears.",
+            fechas
+        )
+    raise ValueError("Tipus no vàlid")
 
 
 def obtenir_id_categoria_wp(slug):
-    for candidat in (slug, "cultura", "altres"):
-        try:
-            r = peticio_wp("GET", "/categories", params={"slug": candidat}, timeout=(15, 30))
-            if r is not None and r.status_code == 200 and r.json():
-                return [r.json()[0]["id"]]
-        except Exception:
-            pass
+    if slug in _CACHE_CATEGORIES:
+        return _CACHE_CATEGORIES[slug]
+    try:
+        r = peticio_wp("GET", "/categories", params={"slug": slug}, timeout=(15, 30))
+        if r is not None and r.status_code == 200 and r.json():
+            cat_id = r.json()[0]["id"]
+            _CACHE_CATEGORIES[slug] = cat_id
+            return cat_id
+    except Exception as e:
+        print(f"Avís obtenint ID de categoria '{slug}': {e}")
+    return None
+
+
+def obtenir_categoria_publicacio(tipo):
+    for slug in CATEGORIES_SLUGS.get(tipo, ["altres"]):
+        cat_id = obtenir_id_categoria_wp(slug)
+        if cat_id:
+            print(f"Categoria de publicació assignada: '{slug}' (ID {cat_id})")
+            return [cat_id]
     return []
 
 
@@ -1935,299 +664,496 @@ def obtenir_o_crear_etiquetes(llista_noms):
         nom_net = normalitzar_toponim_palma(nom.strip())
         if not nom_net:
             continue
-        r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=(15, 30))
-        if r is not None and r.status_code == 200:
-            coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
-            if coincidencies:
-                ids.append(coincidencies[0]["id"])
+        try:
+            r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=(15, 30))
+            if r is not None and r.status_code == 200:
+                coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
+                if coincidencies:
+                    ids.append(coincidencies[0]["id"])
+                    continue
+            r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=(15, 30))
+            if r_create is not None and r_create.status_code in (200, 201):
+                ids.append(r_create.json()["id"])
+        except Exception as e:
+            print(f"Avís gestionant etiqueta '{nom_net}': {e}")
+    return list(dict.fromkeys(ids))
+
+
+def cargar_noticias_recientes_wp(fechas_objetivo, tipo):
+    """Consulta directament les categories corresponents de uepmallorca.app via API de WordPress."""
+    mapa_categories = {
+        "exposiciones_semana": [("exposicions", 90, False)],
+        "teatro_semana": [("teatre", 45, True)],
+        "conciertos_semana": [("musica", 45, True)],
+        "literatura_semana": [("literatura", 30, False)],
+        "sabado": [("teatre", 45, True), ("musica", 45, True), ("literatura", 30, True), ("exposicions", 90, False)],
+        "domingo": [("teatre", 45, True), ("musica", 45, True), ("literatura", 30, True), ("exposicions", 90, False)],
+        "suplement_diumenge": [("teatre", 30, True), ("musica", 30, True), ("literatura", 30, False), ("exposicions", 60, False)],
+    }
+
+    enriquecidos_wp = []
+    urls_vistes = set()
+
+    for slug, dies_enrere, exigir_data in mapa_categories.get(tipo, []):
+        time.sleep(1.2)
+        cat_id = obtenir_id_categoria_wp(slug)
+        if not cat_id:
+            print(f"Avís: no s'ha trobat la categoria WP '{slug}'.")
+            continue
+
+        data_limit = (datetime.now() - timedelta(days=dies_enrere)).strftime("%Y-%m-%dT00:00:00")
+        params = {
+            "categories": cat_id,
+            "per_page": 35,
+            "status": "publish",
+            "orderby": "date",
+            "order": "desc",
+            "after": data_limit,
+            "_fields": "id,date,title,content,link",
+        }
+        try:
+            r = peticio_wp("GET", "/posts", params=params, timeout=(20, 40))
+            if r is None or r.status_code != 200:
+                codi = r.status_code if r is not None else "sense resposta"
+                print(f"Avís llegint categoria '{slug}' (status {codi}).")
                 continue
-        r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=(15, 30))
-        if r_create is not None and r_create.status_code in (200, 201):
-            ids.append(r_create.json()["id"])
-    return ids
+
+            posts = r.json()
+            print(f"Categoria WP '{slug}' (ID {cat_id}): {len(posts)} posts trobats en els darrers {dies_enrere} dies.")
+
+            for post in posts:
+                enllac = post.get("link", "")
+                if enllac and enllac.rstrip("/") in urls_vistes:
+                    continue
+
+                titol = BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text(strip=True)
+                contingut_html = post.get("content", {}).get("rendered", "")
+                texto_completo = BeautifulSoup(contingut_html, "html.parser").get_text(separator="\n", strip=True)
+                candidato = {"titol": titol, "resum": texto_completo, "enllac": enllac}
+
+                if es_agenda_previa(candidato) or not es_de_mallorca(candidato):
+                    continue
+
+                coincideix = coincide_fecha(candidato, fechas_objetivo)
+                if exigir_data and not coincideix:
+                    continue
+
+                if enllac:
+                    urls_vistes.add(enllac.rstrip("/"))
+
+                if tipo == "literatura_semana" and not coincideix:
+                    origen = "RECOMANACIÓ LITERÀRIA (uepmallorca.app/category/literatura)"
+                else:
+                    origen = f"NOTÍCIA UEP! [{slug}] (uepmallorca.app)"
+
+                print(f"  -> Afegit [{origen}]: {titol}")
+                enriquecidos_wp.append({
+                    "origen": origen,
+                    "titol": titol,
+                    "resum": texto_completo[:400],
+                    "enllac": enllac,
+                    "fitxa_completa": texto_completo[:2400]
+                })
+        except Exception as e:
+            print(f"Avís llegint categoria '{slug}' de WP: {e}")
+
+    return enriquecidos_wp
 
 
-def netejar_html(html, preservar_paragrafs=False):
-    html = normalitzar_toponim_palma(html)
-    html = re.sub(r"^```html\s*", "", html.strip(), flags=re.IGNORECASE)
-    html = re.sub(r"\s*```$", "", html.strip())
-    html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
-    soup = BeautifulSoup(html, "html.parser")
-    for h1 in soup.find_all("h1"):
-        h1.name = "h2"
-    for h_sub in soup.find_all(["h3", "h4"]):
-        h_sub.name = "h2"
-    for img_extra in soup.find_all(["img", "figure"]):
-        img_extra.decompose()
-    if not preservar_paragrafs:
-        _eliminar_paragrafs_farciment_institucional(soup)
-    for a in soup.find_all("a", href=True):
-        href_net = netejar_url_tracking(a["href"])
-        if href_net.startswith(("http://", "https://")):
-            a["href"] = href_net
-            a["target"] = "_blank"
-            a["rel"] = "noopener noreferrer"
-    return str(soup)
+def cargar_eventos_enriquecidos(fechas_objetivo, tipo):
+    enriquecidos = cargar_noticias_recientes_wp(fechas_objetivo, tipo)
+    urls_vistes = {ev["enllac"].rstrip("/") for ev in enriquecidos if ev.get("enllac")}
 
-
-def vincular_imatge_a_post(post_id, media_id):
-    if not (post_id and media_id):
-        return False
-    media_int = int(media_id)
     try:
-        peticio_wp("POST", f"/media/{media_int}", json_data={"post": int(post_id)}, timeout=(15, 30))
+        with open("hemeroteca_vectors.json", "r", encoding="utf-8") as f:
+            datos = json.load(f)
+    except FileNotFoundError:
+        datos = []
+
+    if tipo == "literatura_semana":
+        entradas = []
+        noticias = [
+            a for a in datos
+            if a.get("tipus") != "entrada"
+            and not es_agenda_previa(a)
+            and es_de_mallorca(a)
+            and es_de_literatura(a)
+            and coincide_fecha(a, fechas_objetivo)
+        ]
+    else:
+        entradas = [
+            a for a in datos
+            if a.get("tipus") == "entrada" and es_de_mallorca(a) and coincide_fecha(a, fechas_objetivo)
+        ]
+        noticias = [
+            a for a in datos
+            if a.get("tipus") != "entrada"
+            and not es_agenda_previa(a)
+            and es_de_mallorca(a)
+            and coincide_fecha(a, fechas_objetivo)
+        ]
+
+    seleccion = entradas[:35] + noticias[:25]
+
+    for ev in seleccion:
+        enllac = ev.get("enllac", "")
+        if enllac and enllac.rstrip("/") in urls_vistes:
+            continue
+        if enllac:
+            urls_vistes.add(enllac.rstrip("/"))
+
+        es_taquilla = ev.get("tipus") == "entrada" or "entradas.uepmallorca.app" in enllac
+        origen = "TAQUILLA (entradas.uepmallorca.app)" if es_taquilla else "NOTÍCIA (uepmallorca.app)"
+
+        if es_taquilla:
+            print(f"Llegint [{origen}]: {ev.get('titol')} -> {enllac}")
+            texto_web = extraer_ficha_web(enllac)
+            time.sleep(0.3)
+        else:
+            texto_web = ev.get("resum", "")
+
+        enriquecidos.append({
+            "origen": origen,
+            "titol": ev.get("titol", ""),
+            "resum": ev.get("resum", ""),
+            "enllac": enllac,
+            "fitxa_completa": texto_web
+        })
+
+    print(f"Total elements UEP! carregats (categories WP + taquilla): {len(enriquecidos)}")
+    return enriquecidos
+
+
+def _fer_cerca_bloc(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, es_convocatoria=False, nomes_teatre=False):
+    salas_str = ", ".join(llista_sales)
+    avui_str = datetime.now().strftime("%d/%m/%Y")
+    any_actual = fechas_objetivo[0].year
+    dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
+
+    restriccio_extra = ""
+    if nomes_literatura:
+        restriccio_extra = """
+FILTRE LITERARI ESTRICTE:
+- Cerca EXCLUSIVAMENT presentacions de llibres, signatures d'autors, recitals poètics, clubs de lectura i xerrades sobre llibres.
+- PROHIBIT incloure obres de teatre, concerts, exposicions d'art o altres actes culturals.
+"""
+    elif nomes_teatre:
+        restriccio_extra = """
+FILTRE ESCÈNIC ESTRICTE:
+- Cerca EXCLUSIVAMENT teatre de text, dansa, circ escènic, teatre familiar, musical teatral i monòlegs d'humor.
+- PROHIBIT incloure concerts de música pop/rock/tributs, recitals simfònics o gales no teatrals encara que se celebrin en un teatre o auditori.
+"""
+
+    if es_convocatoria:
+        regla_dates = f"""
+REGLA CRÍTICA DE DATES:
+- Cerca convocatòries, premis culturals, certàmens literaris o d'arts visuals i beques de Mallorca i les Illes Balears amb termini d'inscripció OBERT a partir d'avui ({avui_str}).
+- DESCARTA qualsevol convocatòria ja tancada o d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
+"""
+    else:
+        regla_dates = f"""
+REGLA CRÍTICA DE DATES:
+- Només són vàlids els actes dins aquestes dates exactes: {dies_permesos}.
+- DESCARTA qualsevol acte anterior a {avui_str}, posterior a {fechas_objetivo[-1].strftime('%d/%m/%Y')} (mai funcions de 2027) o d'anys anteriors ({any_actual - 1}, {any_actual - 2}, etc.).
+- Descarta qualsevol acte d'Eivissa, Menorca o Formentera.
+"""
+
+    prompt_cerca = f"""
+AVUI ÉS {avui_str}.
+Cerca a Google la programació FUTURA I CONFIRMADA de {disciplina} per a CADA UN d'aquests àmbits o espais concrets de Mallorca ({zona}) {rang_dates}:
+{salas_str}
+{restriccio_extra}
+{regla_dates}
+REGLA DE FONTS:
+- Revisa específicament cada punt de la llista.
+- PROHIBIT citar o enllaçar altres mitjans o portals externs (mai youthing.es, bonart.cat, diariodemallorca, ultimahora, dbalears, arabalears, mallorcadiario, artsmallorca, etc.).
+- Escriu sempre "Palma" (mai "Palma de Mallorca").
+
+Per a CADA espectacle, acte o convocatòria confirmada, dona una fitxa extensa amb:
+- Títol complet, autor/a, director/a, entitat convocant o companyia/artista.
+- Data exacta amb any ({any_actual}) i hora (o termini d'inscripció).
+- Sala/espai, municipi i preu o dotació si consta.
+- Sinopsi, programa o descripció detallada de 3-4 frases.
+
+Si d'algun punt concret no hi ha programació confirmada, no t'inventis res.
+"""
+    print(f"Cercant amb Gemini [{zona}] -> {salas_str}")
+    response = generar_amb_fallback(
+        client,
+        MODELS_CERCA,
+        prompt_cerca,
+        types.GenerateContentConfig(
+            tools=[{"google_search": {}}],
+            temperature=0.2,
+            max_output_tokens=8192,
+        )
+    )
+    time.sleep(1.5)
+    return response.text or ""
+
+
+def _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, zona, llista_sales, nomes_literatura=False, mida_bloc=5, es_convocatoria=False, nomes_teatre=False):
+    resultats = []
+    for bloc in dividir_en_blocs(llista_sales, mida=mida_bloc):
+        res = _fer_cerca_bloc(
+            client, disciplina, rang_dates, fechas_objetivo, zona, bloc,
+            nomes_literatura=nomes_literatura, es_convocatoria=es_convocatoria, nomes_teatre=nomes_teatre
+        )
+        if res:
+            resultats.append(res)
+    return "\n\n".join(resultats)
+
+
+def cercar_agenda_externa(client, tipo, fechas_objetivo):
+    if len(fechas_objetivo) == 1:
+        rang_dates = f"el dia {fechas_objetivo[0].strftime('%d/%m/%Y')}"
+    else:
+        rang_dates = f"entre el {fechas_objetivo[0].strftime('%d/%m/%Y')} i el {fechas_objetivo[-1].strftime('%d/%m/%Y')}"
+
+    cartelleres_directes = extreure_cartelleres_directes(tipo, fechas_objetivo)
+
+    if tipo == "suplement_diumenge":
+        d_destacats = _fer_cerca_bloc(
+            client,
+            "principals estrenes i cites destacades de teatre, concerts, exposicions i literatura",
+            rang_dates, fechas_objetivo, "Avanç destacat Mallorca",
+            ["Teatre Principal de Palma", "Auditorium de Palma", "Es Baluard Museu", "Es Gremi", "Teatre de Manacor", "Teatre Principal d'Inca"]
+        )
+        d_fires = _fer_cerca_bloc(
+            client,
+            "fires als pobles de Mallorca, mercats artesanals, mostres gastronòmiques, ball de bot, xeremiers, glosa i festes populars",
+            rang_dates, fechas_objetivo, "Fires i cultura popular Mallorca",
+            ["Fires i festes populars als municipis de Mallorca", "Ball de bot, xeremiers i glosa a Mallorca", "Mercats artesanals i fires tradicionals de Mallorca"]
+        )
+        d_familia = _fer_cerca_bloc(
+            client,
+            "teatre infantil i familiar, contacontes a biblioteques, tallers infantils a museus i activitats culturals per a famílies",
+            rang_dates, fechas_objetivo, "Cultura en família Mallorca",
+            ["Biblioteques de Palma i biblioteques municipals de Mallorca", "CaixaForum Palma, Es Baluard i Fundació Miró Mallorca (tallers familiars)", "Teatre Principal de Palma, Teatre del Mar i Auditori d'Alcúdia (programació familiar)"]
+        )
+        d_convocatories = _fer_cerca_bloc(
+            client,
+            "convocatòries culturals, premis literaris, certàmens d'arts visuals, residències artístiques i beques de creació",
+            "amb termini obert", fechas_objetivo, "Convocatòries i premis Illes Balears",
+            ["Premis literaris i certàmens culturals a Mallorca i Illes Balears", "Beques, residències artístiques i convocatòries d'arts visuals (Consell de Mallorca, Govern Balear, ajuntaments, fundacions)"],
+            es_convocatoria=True
+        )
+        return (
+            f"--- CARTELLERES DIRECTES ---\n{cartelleres_directes}\n\n"
+            f"--- BLOC 1: AVANÇ DESTACAT DE LA SETMANA ---\n{d_destacats}\n\n"
+            f"--- BLOC 2: FIRES, MERCATS I CULTURA POPULAR ---\n{d_fires}\n\n"
+            f"--- BLOC 3: CULTURA EN FAMÍLIA ---\n{d_familia}\n\n"
+            f"--- BLOC 4: CONVOCATÒRIES, PREMIS I BEQUES ---\n{d_convocatories}"
+        )
+
+    if tipo == "literatura_semana":
+        disc_lit = "presentacions de llibres, signatures d'autors, recitals poètics i clubs de lectura"
+        d_palma = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Palma", LLIBRERIES_I_CENTRES_PALMA, nomes_literatura=True, mida_bloc=6)
+        d_forana = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Part Forana", ESPAIS_LITERATURA_PART_FORANA, nomes_literatura=True, mida_bloc=5)
+        d_edit = _fer_cerca_zona(client, disc_lit, rang_dates, fechas_objetivo, "Editorials", EDITORIALS_MALLORCA, nomes_literatura=True, mida_bloc=8)
+        return (
+            f"--- CARTELLERA DIRECTA MALLORCA LITERÀRIA ---\n{cartelleres_directes}\n\n"
+            f"--- LLIBRERIES I BIBLIOTEQUES DE PALMA ---\n{d_palma}\n\n"
+            f"--- PART FORANA ---\n{d_forana}\n\n"
+            f"--- EDITORIALS MALLORQUINES ---\n{d_edit}"
+        )
+
+    if tipo == "exposiciones_semana":
+        disc_expo = "exposicions d'art contemporani, fotografia, escultura i inauguracions (tant noves inauguracions com mostres vigents)"
+        d_museus = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Museus de Palma", MUSEUS_EXPOSICIONS_PALMA, mida_bloc=5)
+        d_galeries = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Galeries Art Palma", GALERIES_ART_PALMA, mida_bloc=7)
+        d_forana = _fer_cerca_zona(client, disc_expo, rang_dates, fechas_objetivo, "Part Forana", SALAS_EXPOSICIONS_PART_FORANA, mida_bloc=5)
+        return (
+            f"--- CARTELLERES DIRECTES (AUDITORIUM I YOUTHING) ---\n{cartelleres_directes}\n\n"
+            f"--- MUSEUS DE PALMA ---\n{d_museus}\n\n"
+            f"--- GALERIES ART PALMA CONTEMPORANI ---\n{d_galeries}\n\n"
+            f"--- PART FORANA ---\n{d_forana}"
+        )
+
+    if tipo == "conciertos_semana":
+        disciplina = "concerts, festivals, jazz, clàssica i música en directe"
+        sales_palma = SALAS_MUSICA_PALMA
+        sales_forana = SALAS_MUSICA_PART_FORANA
+        es_teatre = False
+    elif tipo == "teatro_semana":
+        disciplina = "teatre, dansa, circ, monòlegs i arts escèniques"
+        sales_palma = SALAS_TEATRO_PALMA
+        sales_forana = SALAS_TEATRO_PART_FORANA
+        es_teatre = True
+    else:
+        disciplina = "cultura (concerts, teatre, dansa, exposicions, literatura, cinema i activitats familiars)"
+        sales_palma = ESPAIS_AGENDA_PALMA
+        sales_forana = ESPAIS_AGENDA_PART_FORANA
+        es_teatre = False
+
+    dossier_palma = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Palma", sales_palma, mida_bloc=5, nomes_teatre=es_teatre)
+    dossier_forana = _fer_cerca_zona(client, disciplina, rang_dates, fechas_objetivo, "Part Forana", sales_forana, mida_bloc=5, nomes_teatre=es_teatre)
+
+    return (
+        f"--- CARTELLERES DIRECTES ---\n{cartelleres_directes}\n\n"
+        f"--- PALMA ---\n{dossier_palma}\n\n"
+        f"--- PART FORANA ---\n{dossier_forana}"
+    )
+
+
+def redactar_noticia_cat(client, eventos, instruccion_filtro, fechas_objetivo, tipo, titol_referencia, dossier_externo=""):
+    fecha_hoy = datetime.now().strftime("%d/%m/%Y")
+    dies_permesos = ", ".join(f.strftime("%d/%m/%Y") for f in fechas_objetivo)
+
+    dossier = ""
+    for i, e in enumerate(eventos, 1):
+        dossier += (
+            f"=== ELEMENT UEP! {i} [{e['origen']}] ===\n"
+            f"Títol: {e['titol']}\n"
+            f"Resum breu: {e['resum']}\n"
+            f"Enllaç: {e['enllac']}\n"
+            f"TEXT COMPLET DE LA PÀGINA:\n{e['fitxa_completa']}\n\n"
+        )
+
+    if dossier_externo:
+        dossier += (
+            "=== PROGRAMACIÓ EXTERNA I CARTELLERES DIRECTES DE MALLORCA ===\n"
+            f"{dossier_externo}\n\n"
+        )
+
+    extra_bloc = ""
+    if tipo == "literatura_semana":
+        extra_bloc = """
+- BLOC DE LLIBRES RECOMANATS: A més de les presentacions i actes literaris de la setmana, dedica el darrer bloc <h2> (per exemple, "Darreres recomanacions literàries") a destacar els llibres recomanats, novetats o entrevistes recents marcats com a [RECOMANACIÓ LITERÀRIA] al dossier d'UEP! Mallorca, integrant-hi els seus enllaços naturals. No incloguis actes passats dins aquest bloc, només recomanacions de lectura o novetats editorials recents.
+"""
+    elif tipo == "teatro_semana":
+        extra_bloc = f"""
+- RIGOR DE CARTELLERA ESCÈNICA (MOLT IMPORTANT):
+  * Prioritza les fitxes oficials extretes de les [CARTELLERES DIRECTES] dels teatres (Teatre Principal de Palma, Teatre Principal d'Inca, Teatre de Manacor, Auditòrium de Palma, Trui Teatre, Teatre del Mar, teatres municipals de Palma, Auditori d'Alcúdia i Sa Màniga) i les notícies/taquilla d'UEP! Mallorca.
+  * Verifica cada data abans d'escriure: només hi poden figurar funcions compreses estrictament dins dels 7 dies indicats ({dies_permesos}). Descarta qualsevol funció posterior (com estrenes de gener, febrer o març de 2027).
+  * Si una fitxa oficial té URL directa del teatre (i no és youthing ni un mitjà de comunicació), pots enllaçar-la de manera natural sobre el nom de la sala o de l'espectacle.
+"""
+    elif tipo == "suplement_diumenge":
+        extra_bloc = """
+- ESTRUCTURA OBLIGATÒRIA DEL SUPLEMENT DE DIUMENGE (4 BLOCS H2): Organitza el text en aquests 4 subtítols <h2> exactes:
+  1) <h2>Avanç destacat de la setmana</h2> (les cites més rellevants de teatre, concerts, exposicions i llibres de la setmana entrant a Mallorca)
+  2) <h2>Fires, mercats i cultura popular</h2> (fires als pobles, mercats artesanals, ball de bot, xeremiers, glosa i festes tradicionals)
+  3) <h2>Cultura en família</h2> (teatre infantil, contacontes a biblioteques i tallers per a infants)
+  4) <h2>Convocatòries, premis i beques culturals</h2> (certàmens literaris, premis d'arts visuals, residències i beques amb termini obert a les Illes Balears)
+"""
+
+    prompt_sistema = f"""
+Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
+Avui és {fecha_hoy}.
+DATES VÀLIDES: {dies_permesos}.
+TEMA DE REFERÈNCIA: {titol_referencia}.
+OBJECTIU: {instruccion_filtro}
+
+Redacta una notícia periodística d'agenda MOLT EXTENSA, RICA I DETALLADA en català a partir del dossier proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari (sense notes internes, sense propostes de titulars, sense línia <hr> ni posts de xarxes dins del cos). Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+
+TRACTAMENT DE LA INFORMACIÓ I EXTENSIÓ OBLIGATÒRIA:
+- TOPONÍMIA OBLIGATÒRIA: La capital de Mallorca s'anomena sempre "Palma" (PROHIBIT escriure "Palma de Mallorca" en cap part del titular, el text, les etiquetes o la meta descripció).
+- PRIORITAT UEP! MALLORCA: Inclou TOTS i CADA UN dels elements marcats com a [TAQUILLA (entradas.uepmallorca.app)] i [NOTÍCIA UEP!] que encaixin amb les dates vàlides ({dies_permesos}) o que siguin exposicions confirmades com a vigents avui ({fecha_hoy}). NO n'ometis ni un sol.
+- Afegeix també TOTS els actes confirmats de les [CARTELLERES DIRECTES] i la [PROGRAMACIÓ EXTERNA] que caiguin dins d'aquestes dates ({dies_permesos}) o convocatòries obertes en el suplement de diumenge. Si un acte apareix a UEP! i també fora, fusiona'l mantenint SEMPRE l'enllaç d'UEP! Mallorca.
+{extra_bloc}- EXTENSIÓ PER ESPECTACLE (REGLA D'OR): Desenvolupa cada proposta principal en profunditat (4 o 5 frases ben construïdes per acte, formant un o dos paràgrafs propis per a cada espectacle rellevant). Explica de què tracta l'obra, concert, exposició, fira, convocatòria o llibre, qui l'interpreta, dirigeix o convoca, el context de la proposta, i integra-hi de manera fluida el dia exacte, l'hora (o termini), la sala o municipi i el preu o dotació si consta. PROHIBIT resumir, condensar o agrupar diversos espectacles en llistes curtes o frases telegràfiques.
+- Control de dates i disciplina: Descarta qualsevol acte anterior a {fecha_hoy} (llevat d'exposicions vigents o recomanacions literàries recents), qualsevol acte posterior a {fechas_objetivo[-1].strftime('%d/%m/%Y')} (llevat de convocatòries obertes del suplement de diumenge) i qualsevol acte d'Eivissa, Menorca o Formentera.
+- Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres mitjans de comunicació o portals culturals externs (mai youthing.es, bonart.cat, Diario de Mallorca, etc.). De youthing.es només s'aprofiten les dades objectives sense citar mai la font. Si un acte no té notícia a UEP!, remet únicament al nom de la sala/llibreria/museu/entitat (o a la seva web oficial si consta al dossier).
+- Mirada periodística i estructura: El primer paràgraf (lead) ha de contenir les 5W (Qui, Què, Quan, On, Per què) de forma directa, obrint amb els protagonistes reals. To clar, neutral i rigorós, sense primera persona.
+
+ESTIL DE REDACCIÓ:
+- Frases clares, dinàmiques i ben enllaçades.
+- Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu/institucional. Prohibits tòpics com "epicentre de la cultura", "oferta variada", "promet emocionar" o "experiència única". No acabis mai l'article amb frases formulàries del tipus "Tota la informació institucional es troba accessible...".
+- Noms propis, institucions i títols d'obres: mai traduïts ni adaptats; respecta l'original.
+- Integra els enllaços d'UEP! o dels teatres oficials de manera natural dins les frases amb <a href="..." target="_blank" rel="noopener noreferrer">...</a>.
+
+SEO I FORMATS (REGLES ESTRICTES):
+- Jerarquia de Subtítols (H2): Divideix el text en 4 o 5 grans blocs temàtics o geogràfics utilitzant només etiquetes <h2> descriptives. NO utilitzis H3 ni H4, ni facis un H2 per a cada acte individual.
+- SEO Local i Retenció visual: Aplica negretes (exclusivament amb <strong>...</strong>, mai asteriscos ** ni cites numèriques [1]) únicament a les entitats més importants: noms clau, municipis o espais culturals de Mallorca, i dates rellevants.
+- Optimització Yoast SEO: Defineix una "frase_clau" de 2 a 4 paraules (per exemple "concerts a Mallorca", "teatre a Mallorca", "exposicions a Mallorca", "agenda cultural Mallorca", etc.) i assegura't que aquesta frase exacta apareix dins del "titol", dins del primer paràgraf (<p>) del cos i dins de la "metadescripcio".
+- NO afegeixis cap caixa de "Dades pràctiques", ni línia <hr>, ni propostes de titulars ni posts de xarxes socials al final del text.
+
+Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
+{{
+  "titol": "Titular periodístic atractiu de màxim 65 caràcters que inclogui la frase_clau",
+  "frase_clau": "Frase clau objectiu SEO de 2 a 4 paraules",
+  "metadescripcio": "Meta descripció SEO de 125 a 145 caràcters que inclogui la frase_clau",
+  "etiquetes": ["Cultura", "Mallorca", "Palma"],
+  "contingut_html": "<p>Cos complet de l'article en HTML net...</p>"
+}}
+"""
+
+    respuesta = generar_amb_fallback(
+        client,
+        MODELS_REDACCIO,
+        dossier[:42000],
+        types.GenerateContentConfig(
+            system_instruction=prompt_sistema,
+            temperature=0.35,
+            max_output_tokens=16384,
+            response_mime_type="application/json",
+        )
+    )
+    texto = (respuesta.text or "").strip()
+    texto = re.sub(r"^```json\s*", "", texto, flags=re.IGNORECASE)
+    texto = re.sub(r"\s*```$", "", texto)
+    return json.loads(texto)
+
+
+def publicar_wordpress(article, tipo, titol_defecte):
+    contingut_net = limpiar_y_formatear_html(article["contingut_html"])
+    titol = normalitzar_toponim_palma((article.get("titol") or titol_defecte).strip())
+    metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
+    frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
+
+    try:
+        with open("ultima_agenda.html", "w", encoding="utf-8") as f:
+            f.write(f"<h1>{titol}</h1>\n{contingut_net}\n")
     except Exception:
         pass
 
-    time.sleep(1)
-    r = peticio_wp(
-        "POST",
-        f"/posts/{int(post_id)}",
-        json_data={
-            "featured_media": media_int,
-            "meta": {"_thumbnail_id": str(media_int)},
-        },
-        timeout=(20, 40),
-    )
-    if r is not None and r.status_code == 200 and r.json().get("featured_media") == media_int:
-        return True
-    return False
-
-
-def construir_payload_acf(article):
-    ev_data_iso = (article.get("esdeveniment_data_iso") or "").strip()
-    ev_hora_iso = (article.get("esdeveniment_hora_iso") or "").strip()
-    ev_lloc = normalitzar_toponim_palma((article.get("esdeveniment_lloc") or "").strip())
-
-    data_acf = ev_data_iso.replace("-", "") if re.match(r"^\d{4}-\d{2}-\d{2}$", ev_data_iso) else ""
-
-    if re.match(r"^\d{2}:\d{2}$", ev_hora_iso):
-        hora_acf = f"{ev_hora_iso}:00"
-    elif re.match(r"^\d{2}:\d{2}:\d{2}$", ev_hora_iso):
-        hora_acf = ev_hora_iso
-    else:
-        hora_acf = ""
-
-    acf_dict = {
-        "data": data_acf,
-        "hora": hora_acf,
-        "lloc": ev_lloc,
-    }
-    te_dades = bool(data_acf or hora_acf or ev_lloc)
-    return te_dades, acf_dict
-
-
-def crear_entrada_wordpress(article, imatges_correu):
-    es_editor = bool(article.get("es_editor"))
-    if not es_editor and article.get("es_embargada"):
-        print("  -> Bloquejat: intent de publicar notícia embargada.")
-        return ""
-
-    es_cronica = bool(article.get("es_cronica_integra"))
-    wp_author_id = article.get("wp_author_id")
-
-    if es_cronica:
-        titol = (article.get("titol") or "").strip()
-        metadesc = (article.get("metadescripcio") or "").strip()
-        frase_clau = (article.get("frase_clau") or "").strip()
-        contingut_final = (article.get("contingut_html") or "").strip()
-    else:
-        titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
-        metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
-        frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
-        contingut_final = netejar_html(article.get("contingut_html") or "", preservar_paragrafs=es_editor)
-
-    cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
-
-    media_id_principal = None
-    if imatges_correu:
-        media_id_principal = pujar_imatge_wordpress(imatges_correu[0], titol)
-        time.sleep(1.5)
-
-    te_acf, acf_dict = construir_payload_acf(article)
-
-    meta_dict = {
-        "_yoast_wpseo_focuskw": frase_clau,
-        "_yoast_wpseo_metadesc": metadesc,
-    }
-    if media_id_principal:
-        meta_dict["_thumbnail_id"] = str(int(media_id_principal))
+    cat_ids = obtenir_categoria_publicacio(tipo)
+    imatge_id = IMATGES_FIXES[tipo]
 
     payload = {
         "title": titol,
-        "content": contingut_final,
+        "content": contingut_net,
         "excerpt": metadesc,
-        "status": "draft",
+        "status": "publish",
         "categories": cat_ids,
+        "featured_media": imatge_id,
         "tags": tag_ids,
-        "meta": meta_dict,
+        "meta": {
+            "_yoast_wpseo_focuskw": frase_clau,
+            "_yoast_wpseo_metadesc": metadesc,
+        },
     }
-    if wp_author_id:
-        payload["author"] = int(wp_author_id)
-    if te_acf:
-        payload["acf"] = acf_dict
-    if media_id_principal:
-        payload["featured_media"] = int(media_id_principal)
-
     resp = peticio_wp("POST", "/posts", json_data=payload, timeout=(20, 45))
     resp.raise_for_status()
     dades = resp.json()
-    post_id = dades.get("id")
-
-    featured_actual = dades.get("featured_media") or 0
-    if media_id_principal:
-        if int(featured_actual) != int(media_id_principal):
-            ok = vincular_imatge_a_post(post_id, media_id_principal)
-            print(f"  -> Vinculació portada post {post_id} (ID {media_id_principal}): {'OK' if ok else 'Revisar'}")
-        else:
-            try:
-                peticio_wp("POST", f"/media/{int(media_id_principal)}", json_data={"post": int(post_id)}, timeout=(15, 30))
-            except Exception:
-                pass
-
-    if ESTAT_PUBLICACIO != "draft":
-        time.sleep(1)
-        update_pub = {
-            "status": ESTAT_PUBLICACIO,
-            "content": contingut_final,
-        }
-        if wp_author_id:
-            update_pub["author"] = int(wp_author_id)
-        if media_id_principal:
-            update_pub["featured_media"] = int(media_id_principal)
-        r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=(20, 45))
-        if r_pub is not None and r_pub.status_code == 200:
-            dades = r_pub.json()
-            featured_actual = dades.get("featured_media") or featured_actual
-
-    acf_guardat = dades.get("acf") if isinstance(dades.get("acf"), dict) else acf_dict
-    info_ev = (
-        f" | ACF WP: data='{acf_guardat.get('data', '')}' / hora='{acf_guardat.get('hora', '')}' / lloc='{acf_guardat.get('lloc', '')}'"
-        if te_acf else ""
-    )
-    info_autor = f" | Autor: {article.get('autor_nom', 'Redacció')}" if es_cronica else ""
-    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {featured_actual or 'Cap'}{info_autor}{info_ev})")
-    return f"{titol} — {metadesc}"
-
-
-def executar_lector():
-    ids_processats = carregar_registre_processats()
-    set_ids = set() if IGNORAR_REGISTRE else set(ids_processats)
-    entrades_wp = obtenir_entrades_recents_wp()
-
-    data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
-    print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de} (ignorar_registre={IGNORAR_REGISTRE})...")
-
-    mail = connectar_imap_segur()
-    carpetes_revisar = _obtenir_carpetes_revisar(mail)
-
-    cua_editor = []
-    cua_normals = []
-    vistos_cua = set()
-
-    for carpeta in carpetes_revisar:
-        carpeta_neta = carpeta.strip('"')
-        try:
-            st_sel, _ = mail.select(f'"{carpeta_neta}"')
-            if st_sel != "OK":
-                continue
-        except Exception:
-            continue
-
-        status, data = mail.search(None, f'(SINCE "{data_des_de}")')
-        if status != "OK" or not data or not data[0]:
-            continue
-
-        ids_correu = data[0].split()
-        if carpeta_neta == "INBOX":
-            print(f"Correus trobats a INBOX en els darrers {DIES_ENRERE_CORREUS} dies: {len(ids_correu)}")
-
-        for num in reversed(ids_correu):
-            _, header_data = mail.fetch(num, "(BODY.PEEK[HEADER])")
-            raw_hdr = _extreure_bytes_fetch(header_data)
-            if not raw_hdr:
-                continue
-
-            msg_hdr = email.message_from_bytes(raw_hdr)
-            msg_id = (msg_hdr.get("Message-ID") or f"uid-{carpeta_neta}-{num.decode()}").strip()
-            if msg_id in vistos_cua:
-                continue
-            vistos_cua.add(msg_id)
-
-            totes_cap = "\n".join(f"{k}: {decodificar_capcalera(v)}" for k, v in msg_hdr.items())
-            es_ed = es_correu_editor(totes_cap)
-            es_cron = es_remitent_cronista(decodificar_capcalera(msg_hdr.get("From")))
-            assumpte_prev = decodificar_capcalera(msg_hdr.get("Subject"))
-
-            if es_ed:
-                if f"PUBLISHED:{msg_id}" in set_ids:
-                    continue
-                cua_editor.append((carpeta_neta, num, msg_id, assumpte_prev, True, False))
-            elif es_cron:
-                if f"PUBLISHED_CRONICA:{msg_id}" in set_ids:
-                    continue
-                cua_editor.append((carpeta_neta, num, msg_id, assumpte_prev, False, True))
-            elif carpeta_neta == "INBOX":
-                if msg_id in set_ids:
-                    continue
-                cua_normals.append((carpeta_neta, num, msg_id, assumpte_prev, False, False))
-
-    if cua_editor:
-        print(f"Correus prioritaris (editor / cròniques) pendents: {len(cua_editor)}")
-
-    cua_final = cua_editor + cua_normals[:MAX_CORREUS_PER_EXECUCIO]
-
-    comptador_nous = 0
-    carpeta_actual = None
-    for carpeta_neta, num, msg_id, assumpte_prev, es_ed, es_cron in cua_final:
-        if carpeta_neta != carpeta_actual:
-            mail.select(f'"{carpeta_neta}"')
-            carpeta_actual = carpeta_neta
-
-        etiqueta = f"[EDITOR PRIORITARI - {carpeta_neta}] " if es_ed else (f"[CRÒNICA - {carpeta_neta}] " if es_cron else "")
-        print(f"\nAnalitzant nou correu {etiqueta}: {assumpte_prev}")
-
-        _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
-        raw_msg = _extreure_bytes_fetch(msg_data)
-        if not raw_msg:
-            print(f"  Avís: no s'han pogut obtenir els bytes del correu '{assumpte_prev}'.")
-            continue
-
-        correu = parsejar_correu(raw_msg, forcar_editor=es_ed)
-        if not correu["message_id"]:
-            correu["message_id"] = msg_id
-
-        try:
-            resultat = processar_amb_gemini(correu, entrades_wp)
-            if es_ed or (resultat.get("es_noticia_cultural_mallorca") and not resultat.get("es_embargada")):
-                resum_nova = crear_entrada_wordpress(resultat, correu["imatges"])
-                entrades_wp.insert(0, f"{correu['assumpte']} | {resum_nova}")
-                if es_ed:
-                    pub_key = f"PUBLISHED:{msg_id}"
-                    if pub_key not in ids_processats:
-                        ids_processats.append(pub_key)
-                    set_ids.add(pub_key)
-                if resultat.get("es_cronica_integra") or es_cron:
-                    cron_key = f"PUBLISHED_CRONICA:{msg_id}"
-                    if cron_key not in ids_processats:
-                        ids_processats.append(cron_key)
-                    set_ids.add(cron_key)
-            else:
-                print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
-
-            if msg_id not in ids_processats:
-                ids_processats.append(msg_id)
-            set_ids.add(msg_id)
-            comptador_nous += 1
-            time.sleep(2)
-        except Exception as e:
-            print(f"  Error processant correu '{assumpte_prev}': {e}")
-
-    mail.logout()
-    desar_registre_processats(ids_processats)
-    print(f"\nRevisió completada. Correus nous processats en aquesta tanda: {comptador_nous}")
+    print(f"Entrada publicada! [{titol}] (tipus={tipo}, imatge={imatge_id}, cats={cat_ids}) ID: {dades.get('id')} -> {dades.get('link')}")
 
 
 if __name__ == "__main__":
-    executar_lector()
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--tipus",
+        required=True,
+        choices=[
+            "sabado",
+            "domingo",
+            "conciertos_semana",
+            "teatro_semana",
+            "exposiciones_semana",
+            "literatura_semana",
+            "suplement_diumenge"
+        ]
+    )
+    args = parser.parse_args()
+
+    titulo_cat, instruccion, fechas = configurar_formato(args.tipus)
+    eventos = cargar_eventos_enriquecidos(fechas, args.tipus)
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    dossier_externo = cercar_agenda_externa(client, args.tipus, fechas)
+
+    if not eventos and not dossier_externo:
+        print("No s'han trobat esdeveniments per a aquest filtre.")
+    else:
+        article = redactar_noticia_cat(client, eventos, instruccion, fechas, args.tipus, titulo_cat, dossier_externo)
+        if article and article.get("contingut_html"):
+            publicar_wordpress(article, args.tipus, titulo_cat)
