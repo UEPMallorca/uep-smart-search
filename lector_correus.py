@@ -81,7 +81,6 @@ AUTORS_CRONIQUES = [
 ]
 # --------------------
 
-# Flash-Lite filtra i classifica a baix cost; 3.5 Flash redacta les notícies publicables
 MODELS_CLASSIFICACIO = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
 MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
 
@@ -471,6 +470,18 @@ def generar_amb_fallback(models, contents, config):
             return resp, model_name
         except Exception as e:
             err_str = str(e)
+            if "thinking" in err_str.lower() and getattr(config, "thinking_config", None) is not None:
+                try:
+                    config_sense_thinking = config.model_copy(update={"thinking_config": None})
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=config_sense_thinking
+                    )
+                    return resp, model_name
+                except Exception as e2:
+                    err_str = str(e2)
+                    e = e2
             if "404" in err_str or "NOT_FOUND" in err_str or "503" in err_str or "UNAVAILABLE" in err_str:
                 print(f"  Avís: model {model_name} no disponible, provant següent...")
                 ultim_error = e
@@ -1551,7 +1562,6 @@ def _construir_material_base(correu, incloure_avis_imatges=True):
 
 
 def _adjuntar_parts_multimodals(contents, correu, paraules_font=0):
-    # Si ja hi ha text suficient (>= 120 paraules), no enviam les fotos a l'API d'IA per estalviar tokens
     if paraules_font < 120:
         imgs_per_llegir = correu.get("imatges_lectura") or correu.get("imatges") or []
         for im in imgs_per_llegir[:3]:
@@ -1605,6 +1615,7 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
                 system_instruction=prompt_seo_cronica,
                 temperature=0.1,
                 max_output_tokens=2048,
+                thinking_config=types.ThinkingConfig(thinking_budget=512),
                 response_mime_type="application/json",
                 response_schema=SCHEMA_CRONICA,
             )
@@ -1678,6 +1689,7 @@ Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades
                 system_instruction=prompt_editor,
                 temperature=0.15,
                 max_output_tokens=2048,
+                thinking_config=types.ThinkingConfig(thinking_budget=512),
                 response_mime_type="application/json",
                 response_schema=SCHEMA_EDITOR,
             )
@@ -1737,19 +1749,18 @@ TASCA 1 — FILTRATGE D'ACTES CULTURALS, LLENGUA CATALANA, COMUNICATS I NOVETATS
    - **ENCARA QUE hi intervinguin partits polítics, institucions o polèmiques parlamentàries/municipals**, si el tema afecta el català, els drets lingüístics o la política cultural, **S'HA D'ACCEPTAR I PUBLICAR** (`"es_noticia_cultural_mallorca": true`, categoria `"cultura"` o la disciplina corresponent).
 2) **DESCARTA ÚNICAMENT LES CONVOCATÒRIES DE PREMSA I ELS ANUNCIS PURAMENT ADMINISTRATIUS DE SUBVENCIONS:**
    - **Convocatòries de premsa / rodes de premsa / invitacions als mitjans:** Descarta qualsevol correu que sigui només un avís per a periodistes (*"Convocatòria de premsa"*, *"Convocatòria als mitjans"*, *"Roda de premsa"*, *"Atenció als mitjans"*).
-   - **Anuncis purament administratius de bases o terminis de subvencions:** Descarta un correu si tracta *exclusivament* d'obrir un termini administratiu de subvencions o paradistes. **PERÒ SI** la notícia presenta una publicació, guia didàctica, projecte de museïtzació, programació o activitat cultural i només esmenta de passada unes beques o premis associats, **ACCEPTA-LA I PUBLICA-LA** centrant-te en el projecte cultural.
+   - **Anuncis purament administratius de bases o terminis de subvencions:** Descarta un correu si tracta *exclusivament* d'obrir un termini administratiu de subvencions o paradistes. **PERÒ SI** la notícia tracta d'una subvenció o inversió concreta per rehabilitar o obrir un equipament cultural de Mallorca (per exemple, un teatre o centre cultural d'un municipi mallorquí), o presenta una publicació o projecte cultural, **ACCEPTA-LA I PUBLICA-LA**.
 3) ACTES CULTURALS, FESTES POPULARS, TELEVISIÓ I COMUNICATS DEL SECTOR CULTURAL A MALLORCA:
    - S'accepten els actes culturals, festius i televisius dirigits al públic general (concerts, teatre, dansa, exposicions, guies culturals, presentacions de llibres, cinema, acords audiovisuals, festes populars, campanades de Cap d'Any i retransmissions especials d'IB3 als pobles, revetles, ball de bot, fires amb programació cultural/festiva) que tinguin lloc a MALLORCA.
    - S'accepten també els **comunicats o posicionaments d'entitats, jurats i associacions culturals de Mallorca** (per exemple, comunicats de jurats de premis com els Ciutat de Palma, associacions d'artistes, comissaris, galeristes, músics, escriptors o gestors culturals de les Illes Balears).
-4) ACTES PRESENCIALS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA O LINGÜÍSTICA:
-   - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe amb Mallorca o amb la defensa del català**:
-     * Participació d'artistes, companyies, músics, escriptors, comissaris o creadors mallorquins o residents a Mallorca.
+4) ACTES PRESENCIALS O CONCURSOS FORA DE MALLORCA AMB VINCULACIÓ MALLORQUINA:
+   - **SÍ QUE S'ACCEPTEN** quan tinguin un **vincle directe amb Mallorca**:
+     * Participació o premi d'artistes, centres educatius, companyies, músics, escriptors, comissaris o creadors mallorquins o residents a Mallorca.
      * Projectes, gires o exposicions impulsats, produïts o patrocinats per institucions o entitats de Mallorca.
-5) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA NACIONAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
-   - Grans premis i gales culturals de referència (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, Premi d'Honor de les Lletres Catalanes, etc.).
-   - Grans festivals o cites culturals de primer nivell (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid, etc.).
-   - Nomenaments, efemèrides o anuncis oficials d'institucions culturals de primer ordre (IEC, Acadèmia de Cinema, RAE, SGAE, Ministeri de Cultura, etc.) amb impacte cultural general.
-   - **DESCARTA'LS** si són actes locals o autonòmics menors d'altres comunitats sense vinculació mallorquina, lingüística ni rellevància de primer ordre.
+   - **DESCARTA ESTRICTAMENT** concursos escolars, juvenils o autonòmics de Catalunya, País Valencià o altres comunitats si no hi ha cap centre, guanyador o participant de Mallorca.
+5) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA ESTATAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
+   - Únicament grans premis i gales culturals de primer ordre (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, Premi d'Honor de les Lletres Catalanes).
+   - Grans festivals o cites culturals de primer nivell (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid).
 6) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
    - Publicació o llançament de **llibres concrets** amb títol, autoria i informació editorial (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`) o llançaments musicals (`"musica"`).
 
@@ -1762,7 +1773,8 @@ Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallor
 
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És una notícia embargada (`"es_embargada": true`).
-- És només una convocatòria de premsa, roda de premsa o tràmit administratiu de paradistes/subvencions sense projecte cultural públic.
+- És només una convocatòria de premsa, roda de premsa o tràmit administratiu de paradistes/bases sense projecte cultural públic.
+- És un concurs escolar, local o autonòmic d'altres comunitats sense cap participant ni guanyador de Mallorca.
 - És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
 - És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors**.
 - Tracta de política partidista **aliena a la cultura i a la llengua catalana** (baralles internes de partits, urbanisme, trànsit, pressupostos generals, successos, esports o economia sense relació amb la cultura ni amb el català).
@@ -1788,6 +1800,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
             system_instruction=prompt_fase1,
             temperature=0.15,
             max_output_tokens=2048,
+            thinking_config=types.ThinkingConfig(thinking_budget=512),
             response_mime_type="application/json",
             response_schema=SCHEMA_FASE1,
         )
@@ -1804,35 +1817,49 @@ def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraul
     titol_ref = metadades.get("titol", "")
     frase_clau = metadades.get("frase_clau", "")
 
+    if paraules_font >= 350:
+        instruccio_extensio = (
+            f"DESENVOLUPAMENT COMPLET OBLIGATORI: El material font conté abundant informació real ({paraules_font} paraules). "
+            "Redacta un article periodístic complet d'entre **320 i 550 paraules** (repartides en 4 a 6 paràgrafs i 2 o 3 subtítols `<h2>`), "
+            "integrant TOTS els fets, xifres econòmiques, fases d'actuació, precedents, terminis i declaracions literals que figuren a la font. "
+            "PROHIBIT limitar-se a un resum curt d'un o dos paràgrafs."
+        )
+    else:
+        instruccio_extensio = (
+            "EXTENSIÓ AJUSTADA A LA FONT: Desenvolupa totes les dades reals disponibles al material original en 2 o 3 paràgrafs ben estructurats "
+            "(entre 180 i 320 paraules), sense inventar ni afegir palla retòrica."
+        )
+
     prompt_redaccio = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
-Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text dels adjunts TXT, RTF, DOC, PDF, Word, ODT i de les imatges o cartells adjunts) i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
+Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text dels adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i de les imatges o cartells adjunts) i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
+
+{instruccio_extensio}
 
 REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
-- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites i dates que apareixen al material original (text, adjunts o imatges adjuntes).
-- **PROHIBIT INFLAR EL TEXT:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni tòpics buits per allargar l'article. La llargada de la notícia ha de correspondre únicament a la quantitat de dades reals disponibles al material font (normalment entre 200 i 600 paraules).
+- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites, xifres i dates que apareixen al material original (text, adjunts, enllaços o imatges adjuntes).
+- **PROHIBIT INFLAR AMB TÒPICS BUITS:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni fórmules buides. Omple l'article amb **dades concretes, antecedents, declaracions i detalls del text original**.
 - **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
 - **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni `salseoapp.com`, ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
-- **Fidelitat absoluta als detalls:** Si el text, l'adjunt o la imatge esmenten exposicions concretes, artistes, comissaris, establiments, carrers, entitats signants o dates d'un cicle, han d'aparèixer TOTS amb exactitud.
+- **Fidelitat absoluta als detalls:** Si el text, l'adjunt, l'enllaç o la imatge esmenten partides econòmiques, obres previstes, responsables institucionals, exposicions concretes, artistes, comissaris, establiments, carrers, entitats signants o dates, han d'aparèixer TOTS amb exactitud.
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
 - **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
   * Si la notícia tracta sobre la defensa de la llengua catalana, drets lingüístics o reivindicacions culturals, exposa amb claredat i rigor les demandes, els arguments de les entitats o col·lectius implicats i el context institucional o social, sense diluir-ne el caràcter reivindicatiu amb fórmules burocràtiques.
   * Si el correu és un nou comunicat, rèplica, actualització o nova fase sobre un assumpte cultural ja tractat prèviament, destaca des de la primera frase quin és el **nou fet, posicionament o decisió** que aporta aquest document.
   * Si l'acte se celebra fora de Mallorca i compta amb artistes o institucions de Mallorca, destaca'ls des del primer paràgraf.
-  * Si es tracta d'un gran esdeveniment o premi cultural de rellevància nacional o internacional (com ara els Premis Goya, Premis Max, festivals estatals, etc.) sense participació mallorquina directa, enfoca el primer paràgraf directament en el fet noticiable nacional amb rigor periodístic.
 - **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
 - **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
 
 ESTRUCTURA HTML NETA:
 - Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr> i sense imatges ni peus de foto inserits).
 - **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4). Si la notícia és curta (menys de 220 paraules), no posis cap subtítol `<h2>`.
-- **Llistes dins del cos:** Si la nota detalla diverses cites futures o exposicions d'una temporada, pots presentar-les amb una llista clara `<ul><li><strong>Títol / Data:</strong> descripció...</li></ul>`.
+- **Llistes dins del cos:** Si la nota detalla diverses cites futures, actuacions previstes o exposicions d'una temporada, pots presentar-les amb una llista clara `<ul><li><strong>Títol / Data:</strong> descripció...</li></ul>`.
 - **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
 - **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals i dates rellevants).
 - **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
   * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
-  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari** (per exemple, una gala de premis puntual, un concert únic, una sola funció teatral o una única presentació de llibre), ni tampoc si és un comunicat, novetat editorial, disc o notícia sense agenda. En els actes d'un sol dia i hora, integra aquesta informació de manera natural dins dels paràgrafs de la notícia.
+  * **PROHIBIT posar `<h2>Dades pràctiques</h2>`** si es tracta d'un **acte únic d'un sol dia i un sol horari**, ni tampoc si és una inversió/subvenció d'obres, un comunicat, novetat editorial, disc o notícia sense agenda.
 - **Enllaç al web del remitent / entitat:** Revisa `ENLLAÇOS I WEB DEL REMITENT`. Si hi consta un enllaç explícit del correu o un domini web corporatiu del remitent, integra **un sol enllaç HTML net** (`<a href="URL" target="_blank" rel="noopener noreferrer">nom de l'entitat o recurs</a>`) ancorat sobre una paraula o nom real dins d'una frase informativa. No creïs mai un paràgraf de tancament només per dir que la informació és al web. Si s'indica "Cap enllaç extern detectat.", no posis cap enllaç.
 
 Titular periodístic de referència: "{titol_ref}"
@@ -1846,7 +1873,8 @@ Titular periodístic de referència: "{titol_ref}"
         types.GenerateContentConfig(
             system_instruction=prompt_redaccio,
             temperature=0.25,
-            max_output_tokens=4096,
+            max_output_tokens=6144,
+            thinking_config=types.ThinkingConfig(thinking_budget=1024),
         )
     )
     html_generat = (resp.text or "").strip()
