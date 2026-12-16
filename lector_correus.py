@@ -48,6 +48,7 @@ AUTORS_CRONIQUES = [
         "alies": ["tino martínez", "tino martinez"],
         "emails": [],
         "nomes_signatura_text": True,
+        "categoria_forzada": None,
         "wp_user_id": None,
     },
     {
@@ -55,6 +56,7 @@ AUTORS_CRONIQUES = [
         "alies": ["e. soriano", "eduard soriano", "e soriano"],
         "emails": [],
         "nomes_signatura_text": False,
+        "categoria_forzada": None,
         "wp_user_id": None,
     },
     {
@@ -69,13 +71,15 @@ AUTORS_CRONIQUES = [
         ],
         "emails": [],
         "nomes_signatura_text": False,
+        "categoria_forzada": None,
         "wp_user_id": None,
     },
     {
         "nom_canon": "Perico Gual",
-        "alies": ["perico gual", "pere gual"],
+        "alies": ["perico gual", "pere gual", "perico gual de torrella"],
         "emails": [],
         "nomes_signatura_text": False,
+        "categoria_forzada": "cinema",
         "wp_user_id": None,
     },
 ]
@@ -328,6 +332,17 @@ def _normalitzar_sense_accents(text):
     return "".join(c for c in nfkd if not unicodedata.combining(c)).strip()
 
 
+def netejar_etiqueta_spam(text):
+    """Elimina marques com [SPAM], SPAM:, spam -, **SPAM** o similars sense alterar el contingut."""
+    if not text:
+        return ""
+    net = re.sub(r"[\[\(]\s*\*?\s*spam\s*\*?\s*[\]\)]", " ", text, flags=re.IGNORECASE)
+    net = re.sub(r"(?im)^\s*\*?\s*spam\s*\*?\s*[:\-–—|]+\s*", "", net)
+    net = re.sub(r"\s*\*?\s*\bspam\b\s*\*?\s*[:\-–—|]*\s*", " ", net, flags=re.IGNORECASE)
+    net = re.sub(r"[ \t]{2,}", " ", net)
+    return net.strip(" -–—|:")
+
+
 def es_correu_editor(*capcaleres):
     for cap in capcaleres:
         if not cap:
@@ -402,7 +417,8 @@ def detectar_embargo_premsa(correu):
 def normalitzar_toponim_palma(text):
     if not text:
         return text
-    return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
+    text_net = netejar_etiqueta_spam(text)
+    return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text_net, flags=re.IGNORECASE)
 
 
 def _eliminar_paragrafs_farciment_institucional(soup):
@@ -679,9 +695,9 @@ def detectar_autor_cronica(correu):
     remitent_norm = _normalitzar_sense_accents(f"{nom_remitent} {adreca_remitent}")
     adreca_low = adreca_remitent.strip().lower()
 
-    assumpte_norm = _normalitzar_sense_accents(correu.get("assumpte") or "")
+    assumpte_norm = _normalitzar_sense_accents(netejar_etiqueta_spam(correu.get("assumpte") or ""))
     text_complet = f"{correu.get('cos_text', '')}\n{correu.get('adjunts_raw', '')}".strip()
-    text_norm = _normalitzar_sense_accents(text_complet)
+    text_norm = _normalitzar_sense_accents(netejar_etiqueta_spam(text_complet))
 
     for autor in AUTORS_CRONIQUES:
         alies_norm = [_normalitzar_sense_accents(a) for a in ([autor["nom_canon"]] + autor.get("alies", []))]
@@ -704,8 +720,8 @@ def detectar_autor_cronica(correu):
 
 
 def _obtenir_text_original_cronica(correu):
-    cos = (correu.get("cos_text") or "").strip()
-    adjunt_net = (correu.get("adjunts_raw") or "").strip()
+    cos = netejar_etiqueta_spam((correu.get("cos_text") or "").strip())
+    adjunt_net = netejar_etiqueta_spam((correu.get("adjunts_raw") or "").strip())
     if adjunt_net and len(cos) < 260:
         return adjunt_net
     if cos and adjunt_net and len(adjunt_net) > len(cos) * 2:
@@ -714,9 +730,9 @@ def _obtenir_text_original_cronica(correu):
 
 
 def _convertir_cronica_a_html_integre(text_original, titol_entrada=""):
-    linies = [l.strip() for l in text_original.splitlines()]
+    linies = [netejar_etiqueta_spam(l.strip()) for l in text_original.splitlines()]
     paragrafs_nets = []
-    titol_norm = _normalitzar_sense_accents(titol_entrada)
+    titol_norm = _normalitzar_sense_accents(netejar_etiqueta_spam(titol_entrada))
 
     for idx, linia in enumerate(linies):
         if not linia:
@@ -773,7 +789,7 @@ def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline
     try:
         img = Image.open(io.BytesIO(dades_bytes))
         ample_orig, alt_orig = img.size
-        min_w, min_h = (150, 120) if (mode_lectura or forcar_editor) else (220, 170)
+        min_w, min_h = (150, 120) if (mode_lectura or forcar_editor) else (240, 180)
         if ample_orig < min_w or alt_orig < min_h:
             return None
         ratio = ample_orig / float(alt_orig)
@@ -784,11 +800,11 @@ def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline
             if ratio > 2.1 or ratio < 0.35:
                 return None
         else:
-            if ratio > 2.8 or ratio < 0.25:
+            if ratio > 2.6 or ratio < 0.28:
                 return None
 
         thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
-        min_colors = 3 if (mode_lectura or forcar_editor) else (45 if es_inline_email else 8)
+        min_colors = 3 if (mode_lectura or forcar_editor) else (45 if es_inline_email else 12)
         if thumb_colors is not None and len(thumb_colors) < min_colors:
             return None
 
@@ -829,9 +845,74 @@ def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline
             "area_orig": area_orig,
             "nativa_horitzontal": era_horitzontal_o_quadrada,
             "hash": digest,
+            "nom_ref": nom_referencia or "",
         }
     except Exception:
         return None
+
+
+def _puntuar_imatge_per_context(img_dict, text_context=""):
+    """Puntua una imatge per prioritzar fotografies reals i alineades amb el tema de la notícia."""
+    puntuacio = 0.0
+    if img_dict.get("nativa_horitzontal"):
+        puntuacio += 25.0
+    puntuacio += min(img_dict.get("area_orig", 0) / 50000.0, 30.0)
+    puntuacio -= float(img_dict.get("prioritat_web", 1)) * 12.0
+
+    ref_norm = _normalitzar_sense_accents(f"{img_dict.get('nom_ref', '')} {img_dict.get('context_imatge', '')}")
+    ctx_norm = _normalitzar_sense_accents(text_context)
+
+    if any(p in ref_norm for p in ("consell", "premsa", "nota", "cultura", "espectacle", "concert", "teatre", "cinema", "exposicio", "llibre")):
+        puntuacio += 8.0
+
+    paraules_clau = [
+        w for w in re.findall(r"[a-zà-ÿ]{4,}", ctx_norm)
+        if w not in {"per", "amb", "dels", "les", "una", "que", "entre", "sobre", "des", "mallorca", "palma", "nota", "premsa"}
+    ]
+    coincidencies = sum(1 for w in set(paraules_clau[:25]) if w in ref_norm)
+    puntuacio += coincidencies * 6.0
+    return puntuacio
+
+
+def _triar_millor_imatge_amb_gemini(candidates, assumpte, text_referencia):
+    """Si hi ha diverses fotos candidates, demana a Gemini quina il·lustra millor la notícia."""
+    if not candidates:
+        return []
+    if len(candidates) == 1:
+        return candidates[:1]
+
+    mostra = candidates[:4]
+    prompt_foto = (
+        "Tens diverses fotografies candidates per il·lustrar una notícia cultural de Mallorca.\n"
+        f"Assumpte / titular: {netejar_etiqueta_spam(assumpte)}\n"
+        f"Context: {(text_referencia or '')[:1200]}\n\n"
+        "Respon ÚNICAMENT amb el número d'índex (0, 1, 2...) de la fotografia més adequada i representativa "
+        "(evita capturades de text, cartells plens de lletres, logos o imatges genèriques si n'hi ha una fotografia real de l'acte o protagonista)."
+    )
+    contents = [prompt_foto]
+    for idx, im in enumerate(mostra):
+        contents.append(f"Imatge {idx} ({im.get('nom_ref') or 'foto'}):")
+        contents.append(types.Part.from_bytes(data=im["bytes"], mime_type=im["mime"]))
+
+    try:
+        resp, _ = generar_amb_fallback(
+            MODELS_CLASSIFICACIO,
+            contents,
+            types.GenerateContentConfig(
+                temperature=0.0,
+                max_output_tokens=64,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            )
+        )
+        m = re.search(r"\b([0-9])\b", (resp.text or "").strip())
+        if m:
+            idx_triat = int(m.group(1))
+            if 0 <= idx_triat < len(mostra):
+                return [mostra[idx_triat]]
+    except Exception:
+        pass
+
+    return [mostra[0]]
 
 
 def _url_imatge_de_tag(tag, base_url=""):
@@ -1074,7 +1155,7 @@ def extreure_imatges_html(html_body, forcar_editor=False):
             )
             if img_por:
                 imatges_portada.append(img_por)
-        if len(imatges_lectura) >= 3:
+        if len(imatges_lectura) >= 4:
             break
     return imatges_portada, imatges_lectura
 
@@ -1171,13 +1252,18 @@ def _recollir_urls_imatge_zona(zona, base_url):
         for img_tag in bloc.find_all("img"):
             u = _url_imatge_de_tag(img_tag, base_url=base_url)
             alt_text = img_tag.get("alt", "")
+            ctx_tag = " ".join(filter(None, [
+                alt_text,
+                img_tag.get("title", ""),
+                bloc.get_text(" ", strip=True)[:180] if bloc is not zona else ""
+            ]))
             if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
-                candidates.append(u)
+                candidates.append((u, ctx_tag))
 
         for source_tag in bloc.find_all("source"):
             u_s = _url_imatge_de_tag(source_tag, base_url=base_url)
             if u_s and not any(p in u_s.lower() for p in PARAULES_IMATGE_IGNORAR):
-                candidates.append(u_s)
+                candidates.append((u_s, ""))
 
         for a_tag in bloc.find_all("a", href=True):
             href = urljoin(base_url, a_tag["href"].strip())
@@ -1190,14 +1276,14 @@ def _recollir_urls_imatge_zona(zona, base_url):
                 or "/sites/default/files/" in low
             ):
                 if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
-                    candidates.append(href)
+                    candidates.append((href, a_tag.get_text(" ", strip=True)[:120]))
 
         for elem_bg in bloc.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
             m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
             if m_bg and m_bg.group(1):
                 u_bg = urljoin(base_url, m_bg.group(1).strip())
                 if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
-                    candidates.append(u_bg)
+                    candidates.append((u_bg, ""))
 
     return candidates
 
@@ -1220,8 +1306,8 @@ def _recollir_urls_liferay_html_brut(raw_html, base_url):
             continue
         if low.split("?")[0].endswith((".pdf", ".doc", ".docx", ".zip", ".mp3", ".mp4", ".css", ".js")):
             continue
-        candidates.append(u_abs)
-    return list(dict.fromkeys(candidates))
+        candidates.append((u_abs, "liferay"))
+    return candidates
 
 
 def llegir_enllac_nota_premsa(url):
@@ -1245,14 +1331,15 @@ def llegir_enllac_nota_premsa(url):
         vistos_hash = set()
         urls_provades = set()
 
-        def afegir_si_valida(img_url, origen, prioritat_web=1):
-            if not img_url or img_url in urls_provades or len(imatges_web) >= 5:
+        def afegir_si_valida(img_url, ctx_img, origen, prioritat_web=1):
+            if not img_url or img_url in urls_provades or len(imatges_web) >= 6:
                 return
             urls_provades.add(img_url)
             img_ok = _descarregar_imatge_url(img_url, referer=url, mode_lectura=False)
             if img_ok and img_ok["hash"] not in vistos_hash:
                 vistos_hash.add(img_ok["hash"])
                 img_ok["prioritat_web"] = prioritat_web
+                img_ok["context_imatge"] = ctx_img
                 print(f"  [{origen}] Trobada: {img_url[:85]} ({img_ok['ample']}x{img_ok['alt']} px)")
                 imatges_web.append(img_ok)
 
@@ -1276,21 +1363,34 @@ def llegir_enllac_nota_premsa(url):
 
         contenidor = _localitzar_contenidor_article(soup, url)
 
-        for u in list(dict.fromkeys(_recollir_urls_imatge_zona(contenidor, url)))[:12]:
-            afegir_si_valida(u, "IMG WEB article", prioritat_web=0)
+        vistes_zona = set()
+        for u, ctx_i in _recollir_urls_imatge_zona(contenidor, url):
+            if u not in vistes_zona:
+                vistes_zona.add(u)
+                afegir_si_valida(u, ctx_i, "IMG WEB article", prioritat_web=0)
+                if len(imatges_web) >= 4:
+                    break
 
         if not imatges_web and urls_brut_liferay:
-            for u in urls_brut_liferay[:14]:
-                afegir_si_valida(u, "IMG WEB carrusel", prioritat_web=0)
+            for u, ctx_i in urls_brut_liferay[:14]:
+                if u not in vistes_zona:
+                    vistes_zona.add(u)
+                    afegir_si_valida(u, ctx_i, "IMG WEB carrusel", prioritat_web=0)
+                    if len(imatges_web) >= 4:
+                        break
 
         cos_general = soup.select_one("main, #main-content") or soup.body or soup
         if not imatges_web and cos_general is not contenidor:
-            for u in list(dict.fromkeys(_recollir_urls_imatge_zona(cos_general, url)))[:12]:
-                afegir_si_valida(u, "IMG WEB pàgina", prioritat_web=1)
+            for u, ctx_i in _recollir_urls_imatge_zona(cos_general, url):
+                if u not in vistes_zona:
+                    vistes_zona.add(u)
+                    afegir_si_valida(u, ctx_i, "IMG WEB pàgina", prioritat_web=1)
+                    if len(imatges_web) >= 4:
+                        break
 
         if not imatges_web:
             for u_meta in meta_urls:
-                afegir_si_valida(u_meta, "IMG WEB meta", prioritat_web=2)
+                afegir_si_valida(u_meta, "", "IMG WEB meta", prioritat_web=2)
 
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
@@ -1306,7 +1406,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     if isinstance(raw_bytes, str):
         raw_bytes = raw_bytes.encode("utf-8", errors="replace")
     msg = email.message_from_bytes(raw_bytes)
-    assumpte = decodificar_capcalera(msg.get("Subject"))
+    assumpte = netejar_etiqueta_spam(decodificar_capcalera(msg.get("Subject")))
     remitent = decodificar_capcalera(msg.get("From"))
     totes_capcaleres = "\n".join(
         f"{k}: {decodificar_capcalera(v)}" for k, v in msg.items()
@@ -1344,7 +1444,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
 
         if content_type == "text/plain" and not es_attachment:
             charset = part.get_content_charset() or "utf-8"
-            text_pla.append(payload.decode(charset, errors="replace"))
+            text_pla.append(netejar_etiqueta_spam(payload.decode(charset, errors="replace")))
         elif content_type == "text/html" and not es_attachment:
             charset = part.get_content_charset() or "utf-8"
             text_html.append(payload.decode(charset, errors="replace"))
@@ -1354,8 +1454,9 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             imatges_adjunts.extend(imgs_pdf)
             if len(txt_pdf.strip()) >= 80:
                 print(f"  [ADJUNT PDF] Llegit: '{filename or 'document.pdf'}' ({len(txt_pdf)} caràcters, {len(imgs_pdf)} imatge/s)")
-                adjunts_raw.append(txt_pdf.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf[:12000]}")
+                txt_pdf_net = netejar_etiqueta_spam(txt_pdf.strip()[:12000])
+                adjunts_raw.append(txt_pdf_net)
+                adjunts_text.append(f"--- ADJUNT PDF ({filename or 'document.pdf'}) ---\n{txt_pdf_net}")
             else:
                 print(f"  [ADJUNT PDF ESCANEJAT] '{filename or 'document.pdf'}' enviat a lectura visual")
                 pdfs_escanejats.append(payload)
@@ -1368,16 +1469,18 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             imatges_adjunts.extend(imgs_doc)
             if txt_doc.strip():
                 print(f"  [ADJUNT DOCX] Llegit: '{filename or 'document.docx'}' ({len(txt_doc)} caràcters, {len(imgs_doc)} imatge/s)")
-                adjunts_raw.append(txt_doc.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc[:12000]}")
+                txt_doc_net = netejar_etiqueta_spam(txt_doc.strip()[:12000])
+                adjunts_raw.append(txt_doc_net)
+                adjunts_text.append(f"--- ADJUNT WORD ({filename or 'document.docx'}) ---\n{txt_doc_net}")
 
         elif content_type == "application/msword" or filename_low.endswith(".doc"):
             txt_doc_old, imgs_doc_old = extreure_doc_binari(payload)
             imatges_adjunts.extend(imgs_doc_old)
             if txt_doc_old.strip():
                 print(f"  [ADJUNT DOC] Llegit: '{filename or 'document.doc'}' ({len(txt_doc_old)} caràcters)")
-                adjunts_raw.append(txt_doc_old.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT DOC ({filename or 'document.doc'}) ---\n{txt_doc_old[:12000]}")
+                txt_doc_old_net = netejar_etiqueta_spam(txt_doc_old.strip()[:12000])
+                adjunts_raw.append(txt_doc_old_net)
+                adjunts_text.append(f"--- ADJUNT DOC ({filename or 'document.doc'}) ---\n{txt_doc_old_net}")
 
         elif (
             content_type == "application/vnd.oasis.opendocument.text"
@@ -1387,15 +1490,17 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             imatges_adjunts.extend(imgs_odt)
             if txt_odt.strip():
                 print(f"  [ADJUNT ODT] Llegit: '{filename or 'document.odt'}' ({len(txt_odt)} caràcters, {len(imgs_odt)} imatge/s)")
-                adjunts_raw.append(txt_odt.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt[:12000]}")
+                txt_odt_net = netejar_etiqueta_spam(txt_odt.strip()[:12000])
+                adjunts_raw.append(txt_odt_net)
+                adjunts_text.append(f"--- ADJUNT ODT ({filename or 'document.odt'}) ---\n{txt_odt_net}")
 
         elif content_type in ("text/rtf", "application/rtf") or filename_low.endswith(".rtf"):
             txt_rtf = extreure_rtf(payload)
             if txt_rtf.strip():
                 print(f"  [ADJUNT RTF] Llegit: '{filename or 'document.rtf'}' ({len(txt_rtf)} caràcters)")
-                adjunts_raw.append(txt_rtf.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT RTF ({filename or 'document.rtf'}) ---\n{txt_rtf[:12000]}")
+                txt_rtf_net = netejar_etiqueta_spam(txt_rtf.strip()[:12000])
+                adjunts_raw.append(txt_rtf_net)
+                adjunts_text.append(f"--- ADJUNT RTF ({filename or 'document.rtf'}) ---\n{txt_rtf_net}")
 
         elif (
             (content_type == "text/plain" and es_attachment)
@@ -1405,16 +1510,18 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             txt_adj = extreure_text_pla_bytes(payload, charset_hint=charset)
             if txt_adj.strip():
                 print(f"  [ADJUNT TXT] Llegit: '{filename or 'nota.txt'}' ({len(txt_adj)} caràcters)")
-                adjunts_raw.append(txt_adj.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT TEXT ({filename or 'nota.txt'}) ---\n{txt_adj[:12000]}")
+                txt_adj_net = netejar_etiqueta_spam(txt_adj.strip()[:12000])
+                adjunts_raw.append(txt_adj_net)
+                adjunts_text.append(f"--- ADJUNT TEXT ({filename or 'nota.txt'}) ---\n{txt_adj_net}")
 
         elif (content_type == "text/html" and es_attachment) or filename_low.endswith((".html", ".htm")):
             html_adj = extreure_text_pla_bytes(payload, charset_hint=part.get_content_charset())
-            txt_html_adj = BeautifulSoup(html_adj, "html.parser").get_text("\n", strip=True)
+            txt_html_adj = netejar_etiqueta_spam(BeautifulSoup(html_adj, "html.parser").get_text("\n", strip=True))
             if txt_html_adj.strip():
                 print(f"  [ADJUNT HTML] Llegit: '{filename or 'document.html'}' ({len(txt_html_adj)} caràcters)")
-                adjunts_raw.append(txt_html_adj.strip()[:12000])
-                adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_adj[:12000]}")
+                txt_html_net = txt_html_adj.strip()[:12000]
+                adjunts_raw.append(txt_html_net)
+                adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_net}")
 
         elif content_type.startswith("image/") or filename_low.endswith(EXTENSIONS_IMATGE):
             te_nom_real_foto = (
@@ -1464,7 +1571,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     cos_html = "\n".join(text_html).strip()
     if not cos_text and cos_html:
         soup = BeautifulSoup(cos_html, "html.parser")
-        cos_text = soup.get_text(separator="\n", strip=True)
+        cos_text = netejar_etiqueta_spam(soup.get_text(separator="\n", strip=True))
 
     enllacos = extreure_enllacos_utils(cos_html, cos_text)
     textos_web = []
@@ -1486,8 +1593,18 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         imatges_html.extend(imgs_h_por)
         imatges_lectura_html.extend(imgs_h_lec)
 
-    criteri_adjunts = lambda x: (x.get("nativa_horitzontal", False), x.get("area_orig", x["ample"] * x["alt"]))
-    criteri_web = lambda x: (-x.get("prioritat_web", 1), x.get("nativa_horitzontal", False), x.get("area_orig", x["ample"] * x["alt"]))
+    ctx_global = f"{assumpte}\n{cos_text[:1200]}\n{' '.join(textos_web)[:1200]}"
+    criteri_adjunts = lambda x: (
+        _puntuar_imatge_per_context(x, ctx_global),
+        x.get("nativa_horitzontal", False),
+        x.get("area_orig", x["ample"] * x["alt"]),
+    )
+    criteri_web = lambda x: (
+        _puntuar_imatge_per_context(x, ctx_global),
+        -x.get("prioritat_web", 1),
+        x.get("nativa_horitzontal", False),
+        x.get("area_orig", x["ample"] * x["alt"]),
+    )
 
     imatges_adjunts.sort(key=criteri_adjunts, reverse=True)
     imatges_web.sort(key=criteri_web, reverse=True)
@@ -1500,7 +1617,11 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         if im["hash"] not in vistos_hash:
             vistos_hash.add(im["hash"])
             uniques.append(im)
-    imatges_finals = uniques[:1]
+
+    if len(uniques) > 1:
+        imatges_finals = _triar_millor_imatge_amb_gemini(uniques[:4], assumpte, ctx_global)
+    else:
+        imatges_finals = uniques[:1]
 
     candidates_lectura = imatges_lectura_adjunts + imatges_lectura_html + imatges_web
     uniques_lectura = []
@@ -1551,11 +1672,11 @@ def _construir_material_base(correu, incloure_avis_imatges=True):
 
     return (
         f"REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR: {correu['remitent']}\n"
-        f"ASSUMPTE: {correu['assumpte']}\n"
+        f"ASSUMPTE: {netejar_etiqueta_spam(correu['assumpte'])}\n"
         f"DATA_ENVIAMENT_EMAIL_IGNORAR: {correu['data']}\n\n"
         f"--- ENLLAÇOS I WEB DEL REMITENT ---\n{bloc_enllacos}\n"
         f"{avis_imatges}\n"
-        f"--- COS DEL MISSATGE ---\n{correu['cos_text']}\n\n"
+        f"--- COS DEL MISSATGE ---\n{netejar_etiqueta_spam(correu['cos_text'])}\n\n"
         f"{correu['adjunts_text']}\n\n"
         f"{correu['textos_web']}"
     ).strip()
@@ -1588,19 +1709,26 @@ def _processar_cronica_integra(correu, autor_cfg, entrades_existents_wp):
             "motiu_descart": f"Crònica de {autor_cfg['nom_canon']} sense text suficient",
         }
 
+    categoria_forzada = autor_cfg.get("categoria_forzada")
+    instruccio_cat = (
+        f'Assigna OBLIGATÒRIAMENT `"categoria_slug": "{categoria_forzada}"`.'
+        if categoria_forzada
+        else 'Una sola d\'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".'
+    )
+
     prompt_seo_cronica = f"""
 Aquest text és una CRÒNICA CULTURAL original escrita per **{autor_cfg['nom_canon']}** per a UEP! Mallorca.
 Es publicarà íntegrament sense modificar el text de l'autor. La teva única tasca és generar les metadades SEO de Yoast:
 
-- `"titol"`: Si l'assumpte del correu o la primera línia de la crònica ja és un titular clar de l'obra/espectacle/pel·lícula/concert, respecta'l fidelment (sense paraules com "Crònica:" o "Adjunt" davant, màxim 75 caràcters). Si no n'hi ha, proposa un titular periodístic fidel al text (màxim 65 caràcters).
-- `"categoria_slug"`: Una sola d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
+- `"titol"`: Si l'assumpte del correu o la primera línia de la crònica ja és un titular clar de l'obra/espectacle/pel·lícula/concert, respecta'l fidelment (sense paraules com "Crònica:", "Adjunt" o "[SPAM]" davant, màxim 75 caràcters). Si no n'hi ha, proposa un titular periodístic fidel al text (màxim 65 caràcters).
+- `"categoria_slug"`: {instruccio_cat}
 - `"frase_clau"`: Paraula o frase clau SEO de 2 a 4 paraules que aparegui al text original (respectant l'idioma en què estigui escrita la crònica).
 - `"metadescripcio"`: Meta descripció SEO de màxim 140 caràcters en el mateix idioma de la crònica que inclogui la `frase_clau`.
 - `"etiquetes"`: Llista de 3 a 5 etiquetes rellevants (incloent el nom de l'autor "{autor_cfg['nom_canon']}" i protagonistes/espais).
 """
     material_cronica = (
         f"AUTOR: {autor_cfg['nom_canon']}\n"
-        f"ASSUMPTE: {correu['assumpte']}\n\n"
+        f"ASSUMPTE: {netejar_etiqueta_spam(correu['assumpte'])}\n\n"
         f"{text_original[:15000]}"
     )
     contents = [material_cronica]
@@ -1623,16 +1751,19 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
         metadades = _parsejar_json_segur(resp.text)
     except Exception as e:
         print(f"  [CRÒNICA FALLBACK SEO] Error obtenint metadades ({e}); usant assumpte del correu.")
-        titol_fb = (correu.get("assumpte") or f"Crònica de {autor_cfg['nom_canon']}").strip()[:70]
+        titol_fb = netejar_etiqueta_spam(correu.get("assumpte") or f"Crònica de {autor_cfg['nom_canon']}").strip()[:70]
         metadades = {
-            "categoria_slug": "cultura",
+            "categoria_slug": categoria_forzada or "cultura",
             "titol": titol_fb,
             "frase_clau": titol_fb[:35],
             "metadescripcio": titol_fb[:135],
             "etiquetes": [autor_cfg["nom_canon"], "Cultura", "Mallorca"],
         }
 
-    titol_final = (metadades.get("titol") or correu["assumpte"]).strip()
+    if categoria_forzada:
+        metadades["categoria_slug"] = categoria_forzada
+
+    titol_final = netejar_etiqueta_spam((metadades.get("titol") or correu["assumpte"]).strip())
 
     titol_norm = _normalitzar_sense_accents(titol_final)
     for ent in entrades_existents_wp:
@@ -1647,10 +1778,11 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
 
     wp_author_id = obtenir_id_usuari_wp(autor_cfg)
     if wp_author_id:
-        print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (Usuari WP ID: {wp_author_id}) | Text íntegre ({comptar_paraules_html(html_integre)} paraules)")
+        print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (Usuari WP ID: {wp_author_id}, Secció: {metadades.get('categoria_slug')}) | Text íntegre ({comptar_paraules_html(html_integre)} paraules)")
     else:
-        print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (AVÍS: no s'ha trobat usuari a WordPress; es publicarà amb usuari per defecte)")
+        print(f"  [MODO CRÒNICA] Autor: {autor_cfg['nom_canon']} (Secció: {metadades.get('categoria_slug')} | AVÍS: no s'ha trobat usuari a WordPress; es publicarà amb usuari per defecte)")
 
+    metadades["titol"] = titol_final
     metadades["es_noticia_cultural_mallorca"] = True
     metadades["es_embargada"] = False
     metadades["es_cronica_integra"] = True
@@ -1669,7 +1801,7 @@ Aquest correu prové directament del sistema d'edició d'UEP! Mallorca (`hola@sa
 Es publicarà OBLIGATÒRIAMENT sense passar per cap filtre.
 Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades editorials en català:
 
-- **Titular periodístic (`"titol"`):** Redacta un titular periodístic clar en català de màxim 65 caràcters fidel al contingut enviat.
+- **Titular periodístic (`"titol"`):** Redacta un titular periodístic clar en català de màxim 65 caràcters fidel al contingut enviat (mai incloguis `[SPAM]` ni `SPAM`).
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció (`"metadescripcio"`):** Màxim 140 caràcters en català incloent la `frase_clau` (2 a 4 paraules).
 - **Categoria (`"categoria_slug"`):** Tria la més adequada d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
@@ -1709,6 +1841,7 @@ Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades
             "esdeveniment_lloc": "",
         }
 
+    metadades["titol"] = normalitzar_toponim_palma(metadades.get("titol", ""))
     metadades["es_embargada"] = False
     metadades["es_noticia_cultural_mallorca"] = True
     metadades["es_editor"] = True
@@ -1722,7 +1855,7 @@ Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades
         print(f"  [REDACCIÓ EDITOR] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
     except Exception as e:
         print(f"  [EDITOR FALLBACK COS] Error en redacció Gemini ({e}); publicant text íntegre del correu.")
-        text_brut = (correu.get("adjunts_raw") or correu.get("cos_text") or correu.get("textos_web") or "").strip()
+        text_brut = netejar_etiqueta_spam((correu.get("adjunts_raw") or correu.get("cos_text") or correu.get("textos_web") or "").strip())
         paragrafs = [f"<p>{html_lib.escape(l.strip())}</p>" for l in text_brut.splitlines() if l.strip()]
         html_article = "\n".join(paragrafs) or f"<p>{html_lib.escape(metadades.get('titol', ''))}</p>"
 
@@ -1782,7 +1915,7 @@ Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - No conté informació llegible ni al text ni a cap imatge/PDF adjunt.
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Mai incloguis `[SPAM]` ni la paraula `spam`. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
@@ -1814,8 +1947,8 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
 
 
 def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=0):
-    titol_ref = metadades.get("titol", "")
-    frase_clau = metadades.get("frase_clau", "")
+    titol_ref = netejar_etiqueta_spam(metadades.get("titol", ""))
+    frase_clau = netejar_etiqueta_spam(metadades.get("frase_clau", ""))
 
     if paraules_font >= 350:
         instruccio_extensio = (
@@ -1838,6 +1971,7 @@ Redacta una notícia periodística en català a partir del text, adjunt, enllaç
 
 REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
 - **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites, xifres i dates que apareixen al material original (text, adjunts, enllaços o imatges adjuntes).
+- **PROHIBIT INCLOURÉ [SPAM] O PARAULES DE FILTRE:** Mai escriguis `[SPAM]`, `SPAM` ni referències a filtres de correu.
 - **PROHIBIT INFLAR AMB TÒPICS BUITS:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni fórmules buides. Omple l'article amb **dades concretes, antecedents, declaracions i detalls del text original**.
 - **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
 - **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni `salseoapp.com`, ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
@@ -1877,7 +2011,7 @@ Titular periodístic de referència: "{titol_ref}"
             thinking_config=types.ThinkingConfig(thinking_budget=1024),
         )
     )
-    html_generat = (resp.text or "").strip()
+    html_generat = netejar_etiqueta_spam((resp.text or "").strip())
     return html_generat, model_usat
 
 
@@ -1925,7 +2059,7 @@ def processar_amb_gemini(correu, entrades_existents_wp):
 def pujar_imatge_wordpress(imatge_dict, titol_alt):
     if not imatge_dict:
         return None
-    slug_nom = re.sub(r"[^a-z0-9]+", "-", titol_alt.lower()).strip("-")[:45] or "premsa-uep"
+    slug_nom = re.sub(r"[^a-z0-9]+", "-", netejar_etiqueta_spam(titol_alt).lower()).strip("-")[:45] or "premsa-uep"
     nom_fitxer = f"{slug_nom}.{imatge_dict['ext']}"
 
     r = peticio_wp(
@@ -2055,10 +2189,10 @@ def crear_entrada_wordpress(article, imatges_correu):
     wp_author_id = article.get("wp_author_id")
 
     if es_cronica:
-        titol = (article.get("titol") or "").strip()
-        metadesc = (article.get("metadescripcio") or "").strip()
-        frase_clau = (article.get("frase_clau") or "").strip()
-        contingut_final = (article.get("contingut_html") or "").strip()
+        titol = netejar_etiqueta_spam((article.get("titol") or "").strip())
+        metadesc = netejar_etiqueta_spam((article.get("metadescripcio") or "").strip())
+        frase_clau = netejar_etiqueta_spam((article.get("frase_clau") or "").strip())
+        contingut_final = netejar_etiqueta_spam((article.get("contingut_html") or "").strip())
     else:
         titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
         metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
@@ -2186,7 +2320,7 @@ def executar_lector():
             totes_cap = "\n".join(f"{k}: {decodificar_capcalera(v)}" for k, v in msg_hdr.items())
             es_ed = es_correu_editor(totes_cap)
             es_cron = es_remitent_cronista(decodificar_capcalera(msg_hdr.get("From")))
-            assumpte_prev = decodificar_capcalera(msg_hdr.get("Subject"))
+            assumpte_prev = netejar_etiqueta_spam(decodificar_capcalera(msg_hdr.get("Subject")))
 
             if es_ed:
                 if f"PUBLISHED:{msg_id}" in set_ids:
