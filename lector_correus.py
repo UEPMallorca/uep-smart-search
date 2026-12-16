@@ -37,7 +37,7 @@ IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 MAX_MIDA_IMATGE_PX = 1200
 MAX_MIDA_IMATGE_LECTURA_PX = 1600
 
-# Remitents verificats del sistema d'edició (es processen primers i es publiquen sense cap filtre)
+# Remitents verificats del sistema d'edició (no es descarten mai, però sempre es redacten sota les mateixes normes en català)
 CORREUS_EDITOR = ("hola@salseoapp.com",)
 DOMINIS_INTERNS_IGNORAR = ("salseoapp.com", "uepmallorca.app")
 
@@ -135,30 +135,6 @@ SCHEMA_FASE1 = types.Schema(
     ],
 )
 
-SCHEMA_EDITOR = types.Schema(
-    type=types.Type.OBJECT,
-    properties={
-        "categoria_slug": types.Schema(type=types.Type.STRING),
-        "titol": types.Schema(type=types.Type.STRING),
-        "frase_clau": types.Schema(type=types.Type.STRING),
-        "metadescripcio": types.Schema(type=types.Type.STRING),
-        "etiquetes": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)),
-        "esdeveniment_data_iso": types.Schema(type=types.Type.STRING),
-        "esdeveniment_hora_iso": types.Schema(type=types.Type.STRING),
-        "esdeveniment_lloc": types.Schema(type=types.Type.STRING),
-    },
-    required=[
-        "categoria_slug",
-        "titol",
-        "frase_clau",
-        "metadescripcio",
-        "etiquetes",
-        "esdeveniment_data_iso",
-        "esdeveniment_hora_iso",
-        "esdeveniment_lloc",
-    ],
-)
-
 SCHEMA_CRONICA = types.Schema(
     type=types.Type.OBJECT,
     properties={
@@ -205,7 +181,7 @@ PARAULES_ENLLAC_IGNORAR = (
 RUTES_INDEX_GENERIQUES = {
     "noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura",
     "espectacles", "programacio", "programacion", "calendari", "calendario",
-    "esdeveniments", "eventos", "sala-de-premsa", "sala-de-prensa", "premsa", "prensa"
+    "esdeveniments", "eventos", "sala-de-premsa", "sala-de-premsa", "premsa", "prensa"
 }
 
 TEXTOS_ENLLAC_IGNORAR = (
@@ -887,7 +863,7 @@ def _triar_millor_imatge_amb_gemini(candidates, assumpte, text_referencia):
         f"Assumpte / titular: {netejar_etiqueta_spam(assumpte)}\n"
         f"Context: {(text_referencia or '')[:1200]}\n\n"
         "Respon ÚNICAMENT amb el número d'índex (0, 1, 2...) de la fotografia més adequada i representativa "
-        "(evita capturades de text, cartells plens de lletres, logos o imatges genèriques si n'hi ha una fotografia real de l'acte o protagonista)."
+        "(evita captures de text, cartells plens de lletres, logos o imatges genèriques si n'hi ha una fotografia real de l'acte o protagonista)."
     )
     contents = [prompt_foto]
     for idx, im in enumerate(mostra):
@@ -1417,7 +1393,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     message_id = (msg.get("Message-ID") or "").strip()
 
     if es_editor:
-        print("  [SISTEMA D'EDICIÓ — PUBLICACIÓ OBLIGATÒRIA] Correu de hola@salseoapp.com: zero filtres aplicats.")
+        print("  [SISTEMA D'EDICIÓ — PUBLICACIÓ OBLIGATÒRIA] Correu de hola@salseoapp.com: sense filtres de descart (redacció estàndard en català).")
 
     text_pla = []
     text_html = []
@@ -1795,83 +1771,19 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
     return metadades
 
 
-def _processar_correu_editor(material_base, correu, paraules_font):
-    prompt_editor = """
-Aquest correu prové directament del sistema d'edició d'UEP! Mallorca (`hola@salseoapp.com`).
-Es publicarà OBLIGATÒRIAMENT sense passar per cap filtre.
-Llegeix tot el text, adjunts i imatges adjunts i genera únicament les metadades editorials en català:
-
-- **Titular periodístic (`"titol"`):** Redacta un titular periodístic clar en català de màxim 65 caràcters fidel al contingut enviat (mai incloguis `[SPAM]` ni `SPAM`).
-- **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
-- **Meta descripció (`"metadescripcio"`):** Màxim 140 caràcters en català incloent la `frase_clau` (2 a 4 paraules).
-- **Categoria (`"categoria_slug"`):** Tria la més adequada d'aquesta llista exacta: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
-- **Etiquetes (`"etiquetes"`):** Genera entre 4 i 6 etiquetes rellevants en català.
-- **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
-  - PROHIBIT copiar mai la data/hora d'enviament del correu.
-  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si el text indica expressament un acte presencial a **MALLORCA**. Si no, deixa'ls buits `""`.
-"""
-    contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
-
-    try:
-        resp, _ = generar_amb_fallback(
-            MODELS_CLASSIFICACIO,
-            contents,
-            types.GenerateContentConfig(
-                system_instruction=prompt_editor,
-                temperature=0.15,
-                max_output_tokens=2048,
-                thinking_config=types.ThinkingConfig(thinking_budget=512),
-                response_mime_type="application/json",
-                response_schema=SCHEMA_EDITOR,
-            )
-        )
-        metadades = _parsejar_json_segur(resp.text)
-    except Exception as e:
-        print(f"  [EDITOR FALLBACK] Error obtenint metadades JSON ({e}); usant dades directes del correu.")
-        titol_fb = normalitzar_toponim_palma((correu.get("assumpte") or "Actualitat cultural a Mallorca").strip())[:65]
-        metadades = {
-            "categoria_slug": "cultura",
-            "titol": titol_fb,
-            "frase_clau": titol_fb[:35],
-            "metadescripcio": titol_fb[:135],
-            "etiquetes": ["Cultura", "Mallorca", "Palma"],
-            "esdeveniment_data_iso": "",
-            "esdeveniment_hora_iso": "",
-            "esdeveniment_lloc": "",
-        }
-
-    metadades["titol"] = normalitzar_toponim_palma(metadades.get("titol", ""))
-    metadades["es_embargada"] = False
-    metadades["es_noticia_cultural_mallorca"] = True
-    metadades["es_editor"] = True
-    metadades["motiu_descart"] = ""
-
-    print(f"  [TITULAR EDITOR] {metadades.get('titol', '')}")
-
-    try:
-        html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=paraules_font)
-        num_paraules = comptar_paraules_html(html_article)
-        print(f"  [REDACCIÓ EDITOR] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
-    except Exception as e:
-        print(f"  [EDITOR FALLBACK COS] Error en redacció Gemini ({e}); publicant text íntegre del correu.")
-        text_brut = netejar_etiqueta_spam((correu.get("adjunts_raw") or correu.get("cos_text") or correu.get("textos_web") or "").strip())
-        paragrafs = [f"<p>{html_lib.escape(l.strip())}</p>" for l in text_brut.splitlines() if l.strip()]
-        html_article = "\n".join(paragrafs) or f"<p>{html_lib.escape(metadades.get('titol', ''))}</p>"
-
-    metadades["contingut_html"] = html_article
-    return metadades
-
-
-def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp, paraules_font=0):
+def _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp, paraules_font=0, mode_editor=False):
     entrades_wp_str = "\n".join(f"- {t}" for t in entrades_existents_wp[:35])
 
-    prompt_fase1 = f"""
-Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
-
-LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
-- Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta** o un fitxer adjunt. Llegeix íntegrament tot el text visible abans de classificar.
-
+    if mode_editor:
+        bloc_filtratge = """
+MODE EDICIÓ PRIORITÀRIA (`hola@salseoapp.com` — PUBLICACIÓ OBLIGATÒRIA):
+- Aquest correu prové del sistema d'edició d'UEP! Mallorca. **NO APLIQUIS CAP FILTRE DE DESCART**:
+  * Estableix OBLIGATÒRIAMENT `"es_embargada": false`, `"es_noticia_cultural_mallorca": true` i `"motiu_descart": ""`.
+  * Ignora el control de duplicats, el control d'embargaments i els filtres temàtics.
+- **L'EXCEPCIÓ DEL CORREU DE L'EDITOR NOMÉS SALTA FILTRES DE DESCART:** Aplica amb **EXACTAMENT LES MATEIXES NORMES** tota la TASCA 2 i tota la redacció periodística en català (sense exempcions d'idioma, estil ni estructura).
+"""
+    else:
+        bloc_filtratge = f"""
 TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUBLICAR):
 - Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
 - Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
@@ -1913,11 +1825,23 @@ Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - Tracta de política partidista **aliena a la cultura i a la llengua catalana** (baralles internes de partits, urbanisme, trànsit, pressupostos generals, successos, esports o economia sense relació amb la cultura ni amb el català).
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
 - No conté informació llegible ni al text ni a cap imatge/PDF adjunt.
+"""
+
+    prompt_fase1 = f"""
+Analitza el correu rebut a hola@uepmallorca.app (incloent adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i **totes les imatges, cartells o comunicats gràfics adjunts**).
+
+IDIOMA OBLIGATORI — SEMPRE EN CATALÀ:
+- Encara que el text original, l'assumpte o els adjunts estiguin escrits en **castellà** (o en un altre idioma), **HAS DE GENERAR SEMPRE** el titular, la frase clau, la metadescripció i les etiquetes **íntegrament en català natural i normatiu** (respectant únicament noms propis i títols oficials d'obres o premis).
+
+LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
+- Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta** o un fitxer adjunt. Llegeix íntegrament tot el text visible abans de classificar.
+
+{bloc_filtratge}
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Mai incloguis `[SPAM]` ni la paraula `spam`. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic **en català** de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Mai incloguis `[SPAM]` ni la paraula `spam`. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
-- **Meta descripció:** Màxim 140 caràcters incloent la `frase_clau` (2 a 4 paraules).
+- **Meta descripció:** Màxim 140 caràcters **en català** incloent la `frase_clau` (2 a 4 paraules en català).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
@@ -1939,7 +1863,11 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
         )
     )
     dades = _parsejar_json_segur(resp.text)
-    if dades.get("es_embargada"):
+    if mode_editor:
+        dades["es_embargada"] = False
+        dades["es_noticia_cultural_mallorca"] = True
+        dades["motiu_descart"] = ""
+    elif dades.get("es_embargada"):
         dades["es_noticia_cultural_mallorca"] = False
         if not dades.get("motiu_descart"):
             dades["motiu_descart"] = "Notícia embargada (prohibit publicar)"
@@ -1965,6 +1893,8 @@ def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraul
 
     prompt_redaccio = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
+- **IDIOMA OBLIGATORI — SEMPRE EN CATALÀ (PROHIBIT PUBLICAR EN CASTELLÀ):** Encara que el correu original, l'assumpte, els adjunts o els enllaços estiguin escrits en **castellà** (o en qualsevol altre idioma), **TRADUEIX I REDACTA TOTA LA NOTÍCIA ÍNTEGRAMENT EN CATALÀ NATURAL I NORMATIU** (mantenint en el seu idioma original únicament els noms propis, entitats i títols oficials d'obres o premis). No copiis mai paràgrafs literals en castellà.
+
 Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text dels adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i de les imatges o cartells adjunts) i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
 
 {instruccio_extensio}
@@ -2019,38 +1949,51 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     bloc_contingut_real = f"{correu['cos_text']} {correu['adjunts_text']} {correu['textos_web']}".strip()
     paraules_font = len(re.findall(r"\b\w+\b", bloc_contingut_real))
     material_base = _construir_material_base(correu, incloure_avis_imatges=(paraules_font < 120))
+    es_editor = bool(correu.get("es_editor"))
 
-    if correu.get("es_editor"):
-        return _processar_correu_editor(material_base, correu, paraules_font)
+    if not es_editor:
+        motiu_embargo = detectar_embargo_premsa(correu)
+        if motiu_embargo:
+            return {
+                "es_embargada": True,
+                "es_noticia_cultural_mallorca": False,
+                "motiu_descart": f"Notícia embargada detectada ('{motiu_embargo}') — prohibit publicar",
+            }
 
-    motiu_embargo = detectar_embargo_premsa(correu)
-    if motiu_embargo:
-        return {
-            "es_embargada": True,
-            "es_noticia_cultural_mallorca": False,
-            "motiu_descart": f"Notícia embargada detectada ('{motiu_embargo}') — prohibit publicar",
-        }
+        autor_cronica = detectar_autor_cronica(correu)
+        if autor_cronica:
+            return _processar_cronica_integra(correu, autor_cronica, entrades_existents_wp)
 
-    autor_cronica = detectar_autor_cronica(correu)
-    if autor_cronica:
-        return _processar_cronica_integra(correu, autor_cronica, entrades_existents_wp)
+        te_imatges_lectura = bool(correu.get("imatges_lectura") or correu.get("imatges"))
+        if paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
+            return {
+                "es_noticia_cultural_mallorca": False,
+                "motiu_descart": f"Contingut insuficient ({paraules_font} paraules; possible enllaç sense text accessible)",
+            }
 
-    te_imatges_lectura = bool(correu.get("imatges_lectura") or correu.get("imatges"))
-    if paraules_font < 40 and not correu["pdfs_escanejats"] and not te_imatges_lectura:
-        return {
-            "es_noticia_cultural_mallorca": False,
-            "motiu_descart": f"Contingut insuficient ({paraules_font} paraules; possible enllaç sense text accessible)",
-        }
-
-    metadades = _fase1_classificar_i_metadades(material_base, correu, entrades_existents_wp, paraules_font=paraules_font)
-    if metadades.get("es_embargada") or not metadades.get("es_noticia_cultural_mallorca"):
+    metadades = _fase1_classificar_i_metadades(
+        material_base,
+        correu,
+        entrades_existents_wp,
+        paraules_font=paraules_font,
+        mode_editor=es_editor,
+    )
+    if not es_editor and (metadades.get("es_embargada") or not metadades.get("es_noticia_cultural_mallorca")):
         return metadades
 
-    print(f"  [TITULAR PERIODÍSTIC] {metadades.get('titol', '')}")
+    metadades["es_editor"] = es_editor
+    etiqueta_log = "[TITULAR EDITOR]" if es_editor else "[TITULAR PERIODÍSTIC]"
+    print(f"  {etiqueta_log} {metadades.get('titol', '')}")
 
-    html_article, model_usat = _fase2_redactar_article_periodistic(material_base, correu, metadades, paraules_font=paraules_font)
+    html_article, model_usat = _fase2_redactar_article_periodistic(
+        material_base,
+        correu,
+        metadades,
+        paraules_font=paraules_font,
+    )
     num_paraules = comptar_paraules_html(html_article)
-    print(f"  [REDACCIÓ] Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
+    etiqueta_red = "[REDACCIÓ EDITOR]" if es_editor else "[REDACCIÓ]"
+    print(f"  {etiqueta_red} Model: {model_usat} | Paraules font: {paraules_font} -> Paraules article: {num_paraules}")
 
     metadades["contingut_html"] = html_article
     return metadades
@@ -2197,7 +2140,7 @@ def crear_entrada_wordpress(article, imatges_correu):
         titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
         metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
         frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
-        contingut_final = netejar_html(article.get("contingut_html") or "", preservar_paragrafs=es_editor)
+        contingut_final = netejar_html(article.get("contingut_html") or "", preservar_paragrafs=False)
 
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
