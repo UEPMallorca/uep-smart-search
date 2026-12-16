@@ -181,7 +181,7 @@ PARAULES_ENLLAC_IGNORAR = (
 RUTES_INDEX_GENERIQUES = {
     "noticies", "noticias", "actualitat", "actualidad", "agenda", "cultura",
     "espectacles", "programacio", "programacion", "calendari", "calendario",
-    "esdeveniments", "eventos", "sala-de-premsa", "sala-de-premsa", "premsa", "prensa"
+    "esdeveniments", "eventos", "sala-de-premsa", "sala-de-prensa", "premsa", "prensa"
 }
 
 TEXTOS_ENLLAC_IGNORAR = (
@@ -574,8 +574,10 @@ def _obtenir_carpetes_revisar(mail):
                     continue
                 m = re.search(r'"([^"]+)"\s*$', linia)
                 nom_carpeta = (m.group(1) if m else linia.split()[-1]).strip('"')
-                if nom_carpeta and nom_carpeta not in carpetes:
-                    carpetes.append(nom_carpeta)
+                low = nom_carpeta.lower()
+                if any(k in low for k in ("spam", "junk", "no deseado", "correu brossa")):
+                    if nom_carpeta not in carpetes:
+                        carpetes.append(nom_carpeta)
     except Exception:
         pass
     return carpetes
