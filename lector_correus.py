@@ -570,12 +570,12 @@ def _obtenir_carpetes_revisar(mail):
                 if not item:
                     continue
                 linia = item.decode("utf-8", errors="replace") if isinstance(item, bytes) else str(item)
+                if "\\Noselect" in linia:
+                    continue
                 m = re.search(r'"([^"]+)"\s*$', linia)
                 nom_carpeta = (m.group(1) if m else linia.split()[-1]).strip('"')
-                low = nom_carpeta.lower()
-                if any(k in low for k in ("spam", "junk", "no deseado", "correu brossa")):
-                    if nom_carpeta not in carpetes:
-                        carpetes.append(nom_carpeta)
+                if nom_carpeta and nom_carpeta not in carpetes:
+                    carpetes.append(nom_carpeta)
     except Exception:
         pass
     return carpetes
