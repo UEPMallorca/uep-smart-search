@@ -584,11 +584,24 @@ def _obtenir_carpetes_revisar(mail):
 def decodificar_capcalera(valor):
     if not valor:
         return ""
-    parts = decode_header(valor)
+    if isinstance(valor, bytes):
+        return valor.decode("utf-8", errors="replace").strip()
+    valor_str = str(valor)
+    try:
+        parts = decode_header(valor_str)
+    except Exception:
+        return valor_str.strip()
+
     resultat = []
     for text, charset in parts:
         if isinstance(text, bytes):
-            resultat.append(text.decode(charset or "utf-8", errors="replace"))
+            enc = (charset or "utf-8").strip()
+            if not enc or enc.lower() in ("unknown-8bit", "x-unknown", "default", "none"):
+                enc = "utf-8"
+            try:
+                resultat.append(text.decode(enc, errors="replace"))
+            except LookupError:
+                resultat.append(text.decode("latin-1", errors="replace"))
         else:
             resultat.append(str(text))
     return "".join(resultat).strip()
