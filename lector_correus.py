@@ -474,8 +474,8 @@ def generar_amb_fallback(models, contents, config):
                 except Exception as e2:
                     err_str = str(e2)
                     e = e2
-            if "404" in err_str or "NOT_FOUND" in err_str or "503" in err_str or "UNAVAILABLE" in err_str:
-                print(f"  Avís: model {model_name} no disponible, provant següent...")
+            if any(cod in err_str for cod in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")):
+                print(f"  Avís: model {model_name} no disponible o sense quota, provant següent...")
                 ultim_error = e
                 continue
             raise
