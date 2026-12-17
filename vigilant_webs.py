@@ -7,7 +7,7 @@ import html as html_lib
 import hashlib
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse
+from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse, unquote
 from datetime import datetime, timedelta
 import urllib3
 import requests
@@ -232,6 +232,12 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
     ),
 )
 
+STOPWORDS_SLUG = {
+    "amb", "per", "dels", "les", "del", "una", "uns", "unes", "que", "mes",
+    "sobre", "entre", "des", "com", "nota", "premsa", "mallorca", "palma",
+    "consell", "ajuntament", "govern", "illes", "balears"
+}
+
 
 def _norm_ascii(text):
     if not text:
@@ -277,6 +283,38 @@ def netejar_url(url):
         return url.strip()
 
 
+def _clau_dedup_url(url):
+    """Evita processar dues vegades la mateixa notícia de Liferay amb paràmetres diferents."""
+    try:
+        parsed = urlparse(url)
+        qs = parse_qs(parsed.query)
+        asset_id = (qs.get("p_r_p_assetEntryId") or [""])[0].strip()
+        if asset_id.isdigit():
+            return f"liferay-asset:{asset_id}"
+        m_content = re.search(r"/content/([^/?#]+)", parsed.path)
+        if m_content:
+            return f"liferay-content:{_norm_ascii(unquote(m_content.group(1)))}"
+        return netejar_url(url)
+    except Exception:
+        return url
+
+
+def _tokens_slug_url(url):
+    """Extreu paraules significatives del slug de la notícia (p. ex. /content/<slug>/)."""
+    try:
+        path = unquote(urlparse(url).path)
+        m_content = re.search(r"/content/([^/?#]+)", path)
+        if m_content:
+            raw_slug = m_content.group(1)
+        else:
+            segments = [s for s in path.split("/") if s and not s.isdigit()]
+            raw_slug = segments[-1] if segments else ""
+        slug_norm = _norm_ascii(re.sub(r"[-_]+", " ", raw_slug))
+        return [w for w in re.findall(r"[a-z0-9]{4,}", slug_norm) if w not in STOPWORDS_SLUG]
+    except Exception:
+        return []
+
+
 def _es_url_index_generic(url):
     parsed = urlparse(url)
     if parsed.query:
@@ -292,10 +330,6 @@ def _es_url_index_generic(url):
 
 
 def _url_fora_finestra_curta(url):
-    """
-    Si l'URL conté una data explícita en format YYYYMMDD (com els enllaços de Koobin),
-    descarta directament els espectacles passats o més enllà de DIES_MAX_AGENDA_CURTA.
-    """
     m = re.search(r"(?:^|[-_/])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[-_/]|$)", url)
     if not m:
         return False
@@ -458,27 +492,36 @@ def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
     return fons
 
 
-def validar_imatge(dades_bytes, nom_ref=""):
+def validar_imatge(dades_bytes, nom_ref="", origen="", context_imatge="", prioritat=2, verbose=False):
+    def _descarta(motiu):
+        if verbose:
+            print(f"    [IMG DESCARTADA] ({origen}) {nom_ref[:140]} -> {motiu}")
+        return None
+
     if not dades_bytes or len(dades_bytes) < 5 * 1024:
-        return None
-    nom_low = (nom_ref or "").lower()
-    if any(p in nom_low for p in PARAULES_IMATGE_IGNORAR):
-        return None
+        return _descarta(f"mida massa petita ({len(dades_bytes) if dades_bytes else 0} bytes)")
+
+    nom_low = unquote(nom_ref or "").lower()
+    for p in PARAULES_IMATGE_IGNORAR:
+        if p in nom_low:
+            return _descarta(f"paraula ignorada '{p}'")
+
     nom_fitxer_base = os.path.basename(urlparse(nom_low).path)
     if nom_fitxer_base in FITXERS_PLACEHOLDER_MUNICIPIS:
-        return None
+        return _descarta(f"placeholder municipal '{nom_fitxer_base}'")
+
     try:
         img = Image.open(io.BytesIO(dades_bytes))
         w, h = img.size
         if w < 200 or h < 150:
-            return None
+            return _descarta(f"dimensions insuficients ({w}x{h})")
         ratio = w / float(h)
         if ratio > 2.9 or ratio < 0.28:
-            return None
+            return _descarta(f"proporció extrema ({ratio:.2f}, {w}x{h})")
 
         thumb_colors = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR).getcolors(maxcolors=256)
         if thumb_colors is not None and len(thumb_colors) < 18:
-            return None
+            return _descarta(f"pocs colors ({len(thumb_colors)})")
 
         if img.mode in ("RGBA", "LA", "P"):
             fons = Image.new("RGB", img.size, (255, 255, 255))
@@ -504,34 +547,82 @@ def validar_imatge(dades_bytes, nom_ref=""):
             "mime": "image/jpeg",
             "ample": img_final.width,
             "alt": img_final.height,
+            "orig_w": w,
+            "orig_h": h,
             "area_orig": w * h,
             "nativa_horitzontal": ratio >= 0.88,
             "hash": hashlib.md5(dades).hexdigest(),
+            "url": nom_ref,
+            "origen": origen,
+            "context_imatge": context_imatge,
+            "prioritat": prioritat,
         }
-    except Exception:
-        return None
+    except Exception as e:
+        return _descarta(f"error obrint imatge ({e})")
 
 
 def _url_imatge_de_tag(img_tag, base_url=""):
-    attrs_img = (
+    attrs_directes = (
         "data-src", "data-lazy-src", "data-lazy", "data-original",
         "data-full-url", "data-image", "data-large", "data-splide-lazy",
         "data-flickity-lazyload", "data-zoom-image", "data-original-src",
-        "data-lazy-srcset", "data-background", "src"
+        "data-background", "src"
     )
-    for attr in attrs_img:
+    for attr in attrs_directes:
         val = (img_tag.get(attr) or "").strip()
         if val and not val.startswith("data:"):
-            if "," in val and " " in val:
-                val = [p.strip().split(" ")[0] for p in val.split(",") if p.strip()][-1]
             return urljoin(base_url, val) if base_url else val
-    srcset = (img_tag.get("srcset") or img_tag.get("data-srcset") or "").strip()
-    if srcset:
-        parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
-        if parts:
-            ultima = parts[-1]
-            if not ultima.startswith("data:"):
-                return urljoin(base_url, ultima) if base_url else ultima
+
+    for attr_set in ("data-lazy-srcset", "data-srcset", "srcset"):
+        srcset = (img_tag.get(attr_set) or "").strip()
+        if srcset:
+            parts = [p.strip().split(" ")[0] for p in srcset.split(",") if p.strip()]
+            if parts:
+                ultima = parts[-1]
+                if not ultima.startswith("data:"):
+                    return urljoin(base_url, ultima) if base_url else ultima
+    return ""
+
+
+def _trobar_thumb_en_card(a_tag, base_url):
+    """Intenta recuperar la miniatura associada a una targeta de notícia del llistat."""
+    def _img_de_node(node):
+        img = node.find("img")
+        if img:
+            u = _url_imatge_de_tag(img, base_url=base_url)
+            alt = img.get("alt", "") or ""
+            if u and not any(p in unquote(f"{u} {alt}").lower() for p in PARAULES_IMATGE_IGNORAR):
+                return u
+        for elem_bg in [node] + node.find_all(style=re.compile(r"background-image", re.I)):
+            m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""), re.I)
+            if m_bg and m_bg.group(1):
+                u_bg = urljoin(base_url, m_bg.group(1).strip())
+                if not any(p in unquote(u_bg).lower() for p in PARAULES_IMATGE_IGNORAR):
+                    return u_bg
+        return ""
+
+    u_directa = _img_de_node(a_tag)
+    if u_directa:
+        return u_directa
+
+    clau_target = _clau_dedup_url(netejar_url(urljoin(base_url, a_tag.get("href", "").strip())))
+    actual = a_tag.parent
+    for _ in range(3):
+        if not actual or actual.name in ("body", "html", "main"):
+            break
+        claus_card = set()
+        for a2 in actual.find_all("a", href=True):
+            h2 = a2.get("href", "").strip()
+            if not h2 or h2.startswith("#") or h2.lower().startswith(("javascript:", "mailto:", "tel:")):
+                continue
+            claus_card.add(_clau_dedup_url(netejar_url(urljoin(base_url, h2))))
+        if len(claus_card) == 1 and clau_target in claus_card:
+            u_card = _img_de_node(actual)
+            if u_card:
+                return u_card
+        elif len(claus_card) > 1:
+            break
+        actual = actual.parent
     return ""
 
 
@@ -557,17 +648,22 @@ def _recollir_urls_imatge_carrusel(zona, base_url):
         for tag in elements:
             u = _url_imatge_de_tag(tag, base_url=base_url)
             alt = tag.get("alt", "") or tag.get("title", "")
-            if u and u not in vistos and not any(p in f"{u} {alt}".lower() for p in PARAULES_IMATGE_IGNORAR):
+            cap = ""
+            fig = tag.find_parent("figure")
+            if fig and fig.find("figcaption"):
+                cap = fig.find("figcaption").get_text(" ", strip=True)
+            ctx = " ".join(filter(None, [alt, cap, bloc.get_text(" ", strip=True)[:180]]))
+            if u and u not in vistos and not any(p in unquote(f"{u} {alt}").lower() for p in PARAULES_IMATGE_IGNORAR):
                 vistos.add(u)
-                candidates.append(u)
+                candidates.append((u, ctx))
 
         for elem in [bloc] + bloc.find_all(style=re.compile(r"background-image", re.I)):
             m = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem.get("style", ""), re.I)
             if m and m.group(1):
                 u = urljoin(base_url, m.group(1).strip())
-                if u not in vistos and not any(p in u.lower() for p in PARAULES_IMATGE_IGNORAR):
+                if u not in vistos and not any(p in unquote(u).lower() for p in PARAULES_IMATGE_IGNORAR):
                     vistos.add(u)
-                    candidates.append(u)
+                    candidates.append((u, bloc.get_text(" ", strip=True)[:180]))
 
         for a in bloc.find_all("a", href=True):
             u = urljoin(base_url, a["href"].strip())
@@ -578,9 +674,57 @@ def _recollir_urls_imatge_carrusel(zona, base_url):
                 or "/o/adaptive-media/" in low
                 or "/image/journal/" in u.lower()
                 or "/sites/default/files/" in low
-            ) and u not in vistos and not any(p in low for p in PARAULES_IMATGE_IGNORAR):
+            ) and u not in vistos and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
                 vistos.add(u)
-                candidates.append(u)
+                candidates.append((u, a.get_text(" ", strip=True)[:140]))
+    return candidates
+
+
+def _recollir_urls_imatge_zona(zona, base_url):
+    candidates = []
+    if not zona:
+        return candidates
+    vistos = set()
+
+    for img in zona.find_all("img"):
+        u = _url_imatge_de_tag(img, base_url=base_url)
+        alt_txt = img.get("alt", "") or img.get("title", "")
+        cap = ""
+        fig = img.find_parent("figure")
+        if fig and fig.find("figcaption"):
+            cap = fig.find("figcaption").get_text(" ", strip=True)
+        ctx = " ".join(filter(None, [alt_txt, cap]))
+        if u and u not in vistos and not any(p in unquote(f"{u} {alt_txt}").lower() for p in PARAULES_IMATGE_IGNORAR):
+            vistos.add(u)
+            candidates.append((u, ctx))
+
+    for source in zona.find_all("source"):
+        u_s = _url_imatge_de_tag(source, base_url=base_url)
+        if u_s and u_s not in vistos and not any(p in unquote(u_s).lower() for p in PARAULES_IMATGE_IGNORAR):
+            vistos.add(u_s)
+            candidates.append((u_s, ""))
+
+    for a_tag in zona.find_all("a", href=True):
+        href = urljoin(base_url, a_tag["href"].strip())
+        low = href.lower().split("?")[0]
+        if (
+            low.endswith(EXTENSIONS_IMATGE)
+            or "/documents/" in low
+            or "/o/adaptive-media/" in low
+            or "/image/journal/" in href.lower()
+            or "/sites/default/files/" in low
+        ) and href not in vistos and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
+            vistos.add(href)
+            candidates.append((href, a_tag.get_text(" ", strip=True)[:120]))
+
+    for elem_bg in zona.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
+        m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""), re.IGNORECASE)
+        if m_bg and m_bg.group(1):
+            u_bg = urljoin(base_url, m_bg.group(1).strip())
+            if u_bg not in vistos and not any(p in unquote(u_bg).lower() for p in PARAULES_IMATGE_IGNORAR):
+                vistos.add(u_bg)
+                candidates.append((u_bg, ""))
+
     return candidates
 
 
@@ -589,25 +733,30 @@ def _recollir_urls_liferay_html_brut(raw_html, base_url):
         return []
     html_unescaped = html_lib.unescape(raw_html).replace("\\/", "/")
     troballes = re.findall(
-        r"""(?:https?://[^"'<>\\]+)?(?:/documents/(?:d/[^"'<>\\]+|\d+/\d+/[^"'<>\\]+)|/o/adaptive-media/image/[^"'<>\\]+|/image/journal/article\?[^"'<>\s\\]+)""",
+        r"""(?:https?://[^"'<>\s\\)]+)?(?:/documents/(?:d/[^"'<>\s\\)]+|\d+/\d+/[^"'<>\s\\)]+)|/o/adaptive-media/image/[^"'<>\s\\)]+|/image/journal/article\?[^"'<>\s\\)]+)""",
         html_unescaped,
         flags=re.IGNORECASE,
     )
     candidates = []
+    vistos = set()
     for raw_u in troballes:
-        u_clean = raw_u.strip().replace(" ", "%20")
+        u_clean = raw_u.strip().replace(" ", "%20").rstrip(");,")
         u_abs = urljoin(base_url, u_clean)
-        low = u_abs.lower()
+        low = unquote(u_abs).lower()
         if any(p in low for p in PARAULES_IMATGE_IGNORAR):
             continue
         if low.split("?")[0].endswith((".pdf", ".doc", ".docx", ".zip", ".mp3", ".mp4", ".css", ".js")):
             continue
-        candidates.append(u_abs)
+        if u_abs not in vistos:
+            vistos.add(u_abs)
+            candidates.append((u_abs, "liferay"))
     return candidates
 
 
 def _extreure_enllacos_de_soup(soup, url_base, dominis_permesos, filtres_ruta, urls_vistos_set, ignorar_extra=()):
     enllacos = []
+    thumbs_map = {}
+    claus_enllacos = {}
     seccio_secundaria = None
 
     for a in soup.find_all("a", href=True):
@@ -640,12 +789,24 @@ def _extreure_enllacos_de_soup(soup, url_base, dominis_permesos, filtres_ruta, u
             continue
         if _url_fora_finestra_curta(href_net):
             continue
-        if href_net in urls_vistos_set or href_net in enllacos:
+        if href_net in urls_vistos_set:
             continue
 
-        enllacos.append(href_net)
+        clau = _clau_dedup_url(href_net)
+        thumb = _trobar_thumb_en_card(a, url_base)
 
-    return enllacos, seccio_secundaria
+        if clau in claus_enllacos:
+            url_prev = claus_enllacos[clau]
+            if thumb and not thumbs_map.get(url_prev):
+                thumbs_map[url_prev] = thumb
+            continue
+
+        claus_enllacos[clau] = href_net
+        enllacos.append(href_net)
+        if thumb:
+            thumbs_map[href_net] = thumb
+
+    return enllacos, thumbs_map, seccio_secundaria
 
 
 def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
@@ -659,13 +820,15 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
     es_teatre = bool(font_cfg.get("es_teatre"))
     limit_links = MAX_ENLLACOS_EXPLORAR_TEATRE if es_teatre else MAX_ENLLACOS_EXPLORAR_PER_WEB
 
+    claus_vistes_set = {_clau_dedup_url(u) for u in urls_vistos_set if u}
+
     try:
         r = peticio_http(url_base, timeout=16)
         if r.status_code != 200:
-            return font_cfg, [], f"HTTP {r.status_code}"
+            return font_cfg, [], {}, f"HTTP {r.status_code}"
 
         soup = BeautifulSoup(r.text, "html.parser")
-        enllacos, seccio_secundaria = _extreure_enllacos_de_soup(
+        enllacos, thumbs_map, seccio_secundaria = _extreure_enllacos_de_soup(
             soup, url_base, dominis_permesos, filtres_ruta, urls_vistos_set, ignorar_extra
         )
 
@@ -679,18 +842,25 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
                 r_sec = peticio_http(seccio_secundaria, timeout=15)
                 if r_sec.status_code == 200:
                     soup_sec = BeautifulSoup(r_sec.text, "html.parser")
-                    mes_enllacos, _ = _extreure_enllacos_de_soup(
+                    mes_enllacos, mes_thumbs, _ = _extreure_enllacos_de_soup(
                         soup_sec, seccio_secundaria, dominis_permesos, filtres_ruta, urls_vistos_set, ignorar_extra
                     )
+                    claus_actuals = {_clau_dedup_url(u) for u in enllacos}
                     for u in mes_enllacos:
-                        if u not in enllacos:
+                        c = _clau_dedup_url(u)
+                        if c not in claus_actuals and c not in claus_vistes_set:
                             enllacos.append(u)
+                            claus_actuals.add(c)
+                            if mes_thumbs.get(u):
+                                thumbs_map[u] = mes_thumbs[u]
             except Exception:
                 pass
 
-        return font_cfg, enllacos[:limit_links], None
+        # Filtre addicional contra URLs ja processades sota un altre enllaç de Liferay
+        enllacos_filtrats = [u for u in enllacos if _clau_dedup_url(u) not in claus_vistes_set]
+        return font_cfg, enllacos_filtrats[:limit_links], thumbs_map, None
     except Exception as e:
-        return font_cfg, [], str(e)[:60]
+        return font_cfg, [], {}, str(e)[:60]
 
 
 def _llegir_pdf_adjunt_pagina(pdf_url, referer_url):
@@ -705,17 +875,120 @@ def _llegir_pdf_adjunt_pagina(pdf_url, referer_url):
     return ""
 
 
-def extreure_contingut_pagina(url):
+def _conte_multiples_noticies(tag):
+    """Retorna True si el bloc agrupa una graella de diverses notícies (p. ex. 'Notícies' de portada)."""
+    claus = set()
+    for a in tag.find_all("a", href=True):
+        href = a["href"].strip()
+        if "/content/" in href or "p_r_p_assetEntryId" in href:
+            claus.add(_clau_dedup_url(href))
+            if len(claus) >= 3:
+                return True
+    return False
+
+
+def _localitzar_contenidor_article(soup, url):
+    """
+    Aïlla estrictament el bloc de la notícia (evitant banners de portada, targetes promo o altres notícies).
+    Retorna (tag, es_estricte, descripcio_debug).
+    """
+    parsed = urlparse(url)
+    asset_id = (parse_qs(parsed.query).get("p_r_p_assetEntryId") or [""])[0].strip()
+    tokens_slug = _tokens_slug_url(url)
+
+    # 1) Cerca directa per p_r_p_assetEntryId (Liferay)
+    if asset_id.isdigit():
+        anchor = soup.find(id=asset_id) or soup.find(id=re.compile(rf"_{re.escape(asset_id)}$"))
+        if anchor:
+            p_asset = anchor.find_parent(class_=re.compile(r"asset-full-content|journal-content-article|asset-content"))
+            if p_asset and not _conte_multiples_noticies(p_asset):
+                return p_asset, True, f"asset_id:{asset_id} -> {p_asset.get('class')}"
+            p_portlet = anchor.find_parent(class_=re.compile(r"portlet-body"))
+            if p_portlet and len(p_portlet.select(".asset-full-content")) <= 1 and not _conte_multiples_noticies(p_portlet):
+                return p_portlet, True, f"asset_id_portlet:{asset_id}"
+
+    # 2) Cerca del titular que coincideix amb el slug de l'URL (clau per /inici/-/asset_publisher/...)
+    if len(tokens_slug) >= 3:
+        millor_titol = None
+        millor_score = 0
+        for tag_t in soup.find_all(["h1", "h2", "h3", "h4", "span", "div"], class_=re.compile(r".*") if False else None):
+            if tag_t.name in ("div", "span"):
+                classes_t = " ".join(tag_t.get("class") or []).lower()
+                if not any(k in classes_t for k in ("title", "titol", "header", "heading")):
+                    continue
+            txt_t = _norm_ascii(tag_t.get_text(" ", strip=True))
+            if not txt_t or len(txt_t) > 260:
+                continue
+            hits = sum(1 for tok in tokens_slug if tok in txt_t)
+            if hits >= max(3, int(len(tokens_slug) * 0.55)) and hits > millor_score:
+                millor_score = hits
+                millor_titol = tag_t
+
+        if millor_titol:
+            p_direct = millor_titol.find_parent(class_=re.compile(r"asset-full-content|journal-content-article|asset-content"))
+            if p_direct and not _conte_multiples_noticies(p_direct):
+                return p_direct, True, f"slug_heading:{millor_titol.name} -> {p_direct.get('class')}"
+
+            actual = millor_titol.parent
+            millor_ancestor = None
+            for _ in range(6):
+                if not actual or actual.name in ("body", "html", "main"):
+                    break
+                if _conte_multiples_noticies(actual):
+                    break
+                te_text = len(actual.get_text(" ", strip=True)) >= 180
+                te_img = bool(actual.find("img") or re.search(r"/documents/", str(actual)))
+                if te_text and te_img:
+                    return actual, True, f"slug_ancestor:{actual.name} class={actual.get('class')}"
+                if te_text and millor_ancestor is None:
+                    millor_ancestor = actual
+                actual = actual.parent
+            if millor_ancestor is not None:
+                return millor_ancestor, True, f"slug_ancestor_text:{millor_ancestor.name}"
+
+    # 3) Blocs Liferay generals prioritzant coincidència amb el slug
+    blocs_liferay = soup.select(".asset-full-content, .journal-content-article")
+    if blocs_liferay:
+        if tokens_slug:
+            scored = []
+            for b in blocs_liferay:
+                if _conte_multiples_noticies(b):
+                    continue
+                txt_b = _norm_ascii(b.get_text(" ", strip=True))
+                hits = sum(1 for tok in tokens_slug if tok in txt_b)
+                if len(txt_b) > 140:
+                    scored.append((hits, len(txt_b), b))
+            if scored:
+                scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                return scored[0][2], True, f"liferay_match:hits={scored[0][0]} class={scored[0][2].get('class')}"
+        for b in blocs_liferay:
+            if not _conte_multiples_noticies(b) and len(b.get_text(strip=True)) > 140:
+                return b, True, f"liferay_first:{b.get('class')}"
+
+    # 4) Selectors estàndard de webs culturals / municipals
+    for sel, estricte in (
+        (".espectacle", True), (".ficha", True), (".show-detail", True),
+        ("article", True), (".entry-content", True), (".node__content", True),
+        (".node", True), ("main", False),
+    ):
+        bloc = soup.select_one(sel)
+        if bloc and len(bloc.get_text(strip=True)) > 140 and (not estricte or not _conte_multiples_noticies(bloc)):
+            return bloc, estricte, f"selector:{sel}"
+
+    return soup.body or soup, False, "fallback:body"
+
+
+def extreure_contingut_pagina(url, thumb_llistat=""):
     url = _extraure_url_real(url)
     r = peticio_http(url, timeout=18)
     if r.status_code != 200:
-        return "", None
+        return "", []
 
     ctype = (r.headers.get("Content-Type") or "").lower()
     if "application/pdf" in ctype or url.lower().endswith(".pdf"):
         reader = PdfReader(io.BytesIO(r.content))
         text = "\n".join((p.extract_text() or "") for p in reader.pages[:10]).strip()
-        return text[:9000], None
+        return text[:9000], []
 
     soup = BeautifulSoup(r.text, "html.parser")
 
@@ -734,36 +1007,97 @@ def extreure_contingut_pagina(url):
         tag = soup.find("meta", attrs={prop[0]: prop[1]})
         if tag and tag.get("content"):
             u_m = urljoin(url, tag["content"].strip())
-            if not any(p in u_m.lower() for p in PARAULES_IMATGE_IGNORAR):
+            if not any(p in unquote(u_m).lower() for p in PARAULES_IMATGE_IGNORAR):
                 meta_imgs.append(u_m)
 
-    for tag in soup(["script", "style", "nav", "footer", "aside", "form", "noscript", "dialog"]):
+    # Eliminam navegació, peu i soroll evident sense esborrar <script> abans d'inspeccionar l'article
+    for tag in soup(["nav", "footer", "aside", "form", "dialog"]):
         tag.decompose()
     for soroll in soup.select(
-        ".navbar, .menu, .site-header, .site-footer, #footer, [class*='sidebar'], "
+        ".navbar, .menu, .site-header, .site-footer, #footer, "
         "[class*='related'], [class*='relacionad'], [class*='altres-noticies'], "
         "[class*='cookie'], [id*='cookie'], [class*='gdpr'], [id*='gdpr'], "
         "[class*='legal-notice'], [class*='avis-legal'], [role='dialog']"
     ):
         soroll.decompose()
 
-    parsed = urlparse(url)
-    asset_id = (parse_qs(parsed.query).get("p_r_p_assetEntryId") or [""])[0]
-    contenidor = None
-    if asset_id.isdigit() and soup.find(id=asset_id):
-        contenidor = soup.find(id=asset_id).find_parent(class_=re.compile(r"asset-full-content|portlet-body"))
+    contenidor, es_estricte, debug_cont = _localitzar_contenidor_article(soup, url)
+    print(f"    [CONTENIDOR] {debug_cont} | estricte={es_estricte}")
 
-    if not contenidor:
-        for sel in (
-            ".asset-full-content", ".espectacle", ".ficha", ".show-detail",
-            "article", "main", ".node", ".journal-content-article",
-            ".entry-content", ".node__content"
-        ):
-            bloc = soup.select_one(sel)
-            if bloc and len(bloc.get_text(strip=True)) > 140:
-                contenidor = bloc
-                break
-    contenidor = contenidor or soup.body or soup
+    raw_contenidor_html = str(contenidor)
+
+    # Llista ordenada per prioritat: (url, prioritat, origen, context)
+    cua_imatges = []
+    urls_en_cua = set()
+
+    def _afegir_cua(u_cand, prioritat, origen, ctx=""):
+        if not u_cand or u_cand in urls_en_cua:
+            return
+        urls_en_cua.add(u_cand)
+        cua_imatges.append((u_cand, prioritat, origen, ctx))
+
+    # 1) Carrusel dins del contenidor de la notícia
+    for u, ctx in _recollir_urls_imatge_carrusel(contenidor, url):
+        _afegir_cua(u, 0, "CARRUSEL", ctx)
+
+    # 2) Miniatura exacta capturada a la targeta del llistat (/noticies)
+    if thumb_llistat:
+        _afegir_cua(thumb_llistat, 1, "LISTING_THUMB", "targeta del llistat oficial")
+
+    # 3) Imatges generals dins del contenidor de la notícia
+    for u, ctx in _recollir_urls_imatge_zona(contenidor, url):
+        _afegir_cua(u, 2, "ARTICLE", ctx)
+
+    # 4) URLs Liferay dins l'HTML del contenidor (incloent possibles <script> interns del carrusel)
+    for u, ctx in _recollir_urls_liferay_html_brut(raw_contenidor_html, url)[:14]:
+        _afegir_cua(u, 3, "LIFERAY_RAW", ctx)
+
+    # 5) Només si no hem aïllat un contenidor estricte i no tenim cap candidata, miram body
+    if not es_estricte and not cua_imatges:
+        for u, ctx in _recollir_urls_imatge_zona(soup.body or soup, url):
+            _afegir_cua(u, 4, "BODY_FALLBACK", ctx)
+
+    # 6) Meta og:image / twitter:image com a darrer recurs
+    for u_meta in meta_imgs:
+        _afegir_cua(u_meta, 5, "META", "")
+
+    imatges_valides = []
+    hashes_vists = set()
+    img_headers = {
+        "Referer": url,
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+
+    for u_img, prio, origen, ctx in cua_imatges[:14]:
+        if len(imatges_valides) >= 6:
+            break
+        try:
+            ri = peticio_http(u_img, extra_headers=img_headers, timeout=14)
+            if ri.status_code != 200:
+                continue
+            im_ok = validar_imatge(
+                ri.content,
+                u_img,
+                origen=origen,
+                context_imatge=ctx,
+                prioritat=prio,
+                verbose=(origen in ("CARRUSEL", "LISTING_THUMB")),
+            )
+            if im_ok and im_ok["hash"] not in hashes_vists:
+                hashes_vists.add(im_ok["hash"])
+                print(f"    [IMG WEB:{origen}] Vàlida ({im_ok['orig_w']}x{im_ok['orig_h']} -> {im_ok['ample']}x{im_ok['alt']} px): {u_img[:180]}")
+                imatges_valides.append(im_ok)
+        except Exception:
+            pass
+
+    imatges_valides.sort(
+        key=lambda x: (-x["prioritat"], x["nativa_horitzontal"], x["area_orig"]),
+        reverse=True,
+    )
+
+    # Ara sí, netejam script/style/noscript abans d'extreure el text
+    for tag_txt in contenidor.find_all(["script", "style", "noscript"]):
+        tag_txt.decompose()
 
     pdfs_adjunts = []
     for a_tag in contenidor.find_all("a", href=True):
@@ -773,76 +1107,89 @@ def extreure_contingut_pagina(url):
             if href_abs not in pdfs_adjunts:
                 pdfs_adjunts.append(href_abs)
 
-    # Prioritat d'imatges: 1) Carrusel de l'article -> 2) Liferay dins l'article -> 3) Article general -> 4) Meta
-    candidates_img = _recollir_urls_imatge_carrusel(contenidor, url)
-    if not candidates_img:
-        candidates_img.extend(_recollir_urls_liferay_html_brut(str(contenidor), url)[:12])
-
-    if not candidates_img:
-        for zona in (contenidor, soup.body or soup):
-            for img in zona.find_all("img"):
-                u = _url_imatge_de_tag(img, base_url=url)
-                alt_txt = img.get("alt", "")
-                if u and not any(p in f"{u} {alt_txt}".lower() for p in PARAULES_IMATGE_IGNORAR):
-                    candidates_img.append(u)
-
-            for source in zona.find_all("source"):
-                u_s = _url_imatge_de_tag(source, base_url=url)
-                if u_s and not any(p in u_s.lower() for p in PARAULES_IMATGE_IGNORAR):
-                    candidates_img.append(u_s)
-
-            for a_tag in zona.find_all("a", href=True):
-                href = urljoin(url, a_tag["href"].strip())
-                low = href.lower().split("?")[0]
-                if low.endswith(EXTENSIONS_IMATGE) or "/documents/" in low or "/sites/default/files/" in low:
-                    if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
-                        candidates_img.append(href)
-
-            for elem_bg in zona.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
-                m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
-                if m_bg and m_bg.group(1):
-                    u_bg = urljoin(url, m_bg.group(1).strip())
-                    if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
-                        candidates_img.append(u_bg)
-
-            if candidates_img:
-                break
-
-    candidates_img.extend(meta_imgs)
-
-    imatges_valides = []
-    img_headers = {
-        "Referer": url,
-        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-    }
-    for u_img in list(dict.fromkeys(candidates_img))[:8]:
-        try:
-            ri = peticio_http(u_img, extra_headers=img_headers, timeout=14)
-            if ri.status_code == 200:
-                im_ok = validar_imatge(ri.content, u_img)
-                if im_ok:
-                    print(f"    [IMG WEB] Vàlida: {u_img[:75]} ({im_ok['ample']}x{im_ok['alt']} px)")
-                    imatges_valides.append(im_ok)
-                    if len(imatges_valides) >= 2:
-                        break
-        except Exception:
-            pass
-
-    imatges_valides.sort(key=lambda x: (x["nativa_horitzontal"], x["area_orig"]), reverse=True)
-    millor_imatge = imatges_valides[0] if imatges_valides else None
-
     linies = [l.strip() for l in contenidor.get_text("\n", strip=True).splitlines() if len(l.strip()) > 2]
     cos_net = "\n".join(linies)[:8500]
 
     if len(cos_net) < 1200 and pdfs_adjunts:
         txt_pdf = _llegir_pdf_adjunt_pagina(pdfs_adjunts[0], url)
         if len(txt_pdf) > 100:
-            print(f"    [PDF WEB] Programa llegit ({len(txt_pdf)} caràcters): {pdfs_adjunts[0][:70]}")
+            print(f"    [PDF WEB] Programa llegit ({len(txt_pdf)} caràcters): {pdfs_adjunts[0][:90]}")
             cos_net = f"{cos_net}\n\n--- PROGRAMA PDF ADJUNT ---\n{txt_pdf}"[:12000]
 
     if dates_meta:
         cos_net = f"DATA_METADADES_PAGINA: {' | '.join(dict.fromkeys(dates_meta))}\n{cos_net}"
-    return cos_net, millor_imatge
+    return cos_net, imatges_valides
+
+
+def _puntuar_imatge_per_context(img_dict, text_context=""):
+    puntuacio = 0.0
+    prio = img_dict.get("prioritat", 3)
+    puntuacio += max(0, (5 - prio)) * 14.0
+    if img_dict.get("nativa_horitzontal"):
+        puntuacio += 20.0
+    puntuacio += min(img_dict.get("area_orig", 0) / 60000.0, 22.0)
+
+    ref_norm = _norm_ascii(f"{unquote(img_dict.get('url', ''))} {img_dict.get('context_imatge', '')}")
+    ctx_norm = _norm_ascii(text_context)
+    paraules_clau = [
+        w for w in re.findall(r"[a-z0-9]{4,}", ctx_norm)
+        if w not in STOPWORDS_SLUG
+    ]
+    coincidencies = sum(1 for w in set(paraules_clau[:25]) if w in ref_norm)
+    puntuacio += coincidencies * 6.0
+    return puntuacio
+
+
+def _triar_millor_imatge_amb_gemini(candidates, titol, text_context):
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    mostra = candidates[:6]
+    prompt_foto = (
+        "Tens diverses imatges candidates per il·lustrar una notícia cultural de Mallorca.\n"
+        f"Titular: {titol}\n"
+        f"Context: {(text_context or '')[:1200]}\n\n"
+        "Respon ÚNICAMENT amb el número d'índex (0, 1, 2...) de la fotografia real més adequada i fidel a aquest titular/acte.\n"
+        "DESCARTA banners promocionals genèrics, cartells d'altres campanyes, codis QR, icones/mans decoratives, "
+        "captures de text o fotos antigues no relacionades amb l'acte descrit."
+    )
+    contents = [prompt_foto]
+    for idx, im in enumerate(mostra):
+        desc = f"Imatge {idx} [origen={im.get('origen')}, {im.get('orig_w')}x{im.get('orig_h')} px]: {unquote(im.get('url') or '')[:140]}"
+        if im.get("context_imatge"):
+            desc += f" | peu/alt: {im['context_imatge'][:100]}"
+        contents.append(desc)
+        contents.append(types.Part.from_bytes(data=im["bytes"], mime_type=im["mime"]))
+
+    try:
+        resp, model_v = generar_amb_fallback(
+            MODELS_CLASSIFICACIO,
+            contents,
+            types.GenerateContentConfig(
+                temperature=0.0,
+                max_output_tokens=64,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+        resposta_txt = (resp.text or "").strip()
+        m = re.search(r"\b([0-9])\b", resposta_txt)
+        if m:
+            idx_triat = int(m.group(1))
+            if 0 <= idx_triat < len(mostra):
+                triada = mostra[idx_triat]
+                print(
+                    f"    [IMG SELECCIÓ IA] Model {model_v} tria índex {idx_triat}/{len(mostra)-1} "
+                    f"({triada.get('origen')}, {triada.get('ample')}x{triada.get('alt')} px): {triada.get('url', '')[:160]}"
+                )
+                return triada
+        print(f"    [IMG SELECCIÓ IA] Resposta no numèrica ('{resposta_txt}'), usant puntuació per context.")
+    except Exception as e:
+        print(f"    [IMG SELECCIÓ IA] Avís error consultant visió ({e}), usant puntuació per context.")
+
+    mostra.sort(key=lambda x: _puntuar_imatge_per_context(x, f"{titol} {text_context}"), reverse=True)
+    return mostra[0]
 
 
 def redactar_article_agrupat_per_web(font_cfg, items_candidats, entrades_wp):
@@ -863,11 +1210,12 @@ def redactar_article_agrupat_per_web(font_cfg, items_candidats, entrades_wp):
     contents_f1.append(material_complet)
 
     for it in items_candidats[:3]:
-        if it.get("imatge"):
+        imgs_it = it.get("imatges") or []
+        if imgs_it:
             contents_f1.append(
                 types.Part.from_bytes(
-                    data=it["imatge"]["bytes"],
-                    mime_type=it["imatge"]["mime"],
+                    data=imgs_it[0]["bytes"],
+                    mime_type=imgs_it[0]["mime"],
                 )
             )
 
@@ -967,11 +1315,12 @@ Retorna EXCLUSIVAMENT JSON vàlid:
     contents_f2.append(material_redaccio)
 
     for it in items_filtrats[:2]:
-        if it.get("imatge"):
+        imgs_it = it.get("imatges") or []
+        if imgs_it:
             contents_f2.append(
                 types.Part.from_bytes(
-                    data=it["imatge"]["bytes"],
-                    mime_type=it["imatge"]["mime"],
+                    data=imgs_it[0]["bytes"],
+                    mime_type=imgs_it[0]["mime"],
                 )
             )
 
@@ -1042,9 +1391,24 @@ Titular periodístic de referència: "{titol_ref}"
     print(f"  [REDACCIÓ WEB] Model: {model_usat} | Titular: {titol_ref}")
     meta["contingut_html"] = normalitzar_toponim_palma((resp2.text or "").strip())
 
-    imatges_candidates = [it["imatge"] for it in items_filtrats if it.get("imatge")]
-    imatges_candidates.sort(key=lambda x: (x["nativa_horitzontal"], x["area_orig"]), reverse=True)
-    millor_img = imatges_candidates[0] if imatges_candidates else None
+    # Selecció visual de la millor imatge entre totes les candidates dels elements aprovats
+    candidates_uniques = []
+    hashes_vists = set()
+    for it in items_filtrats:
+        for im in (it.get("imatges") or []):
+            if im["hash"] not in hashes_vists:
+                hashes_vists.add(im["hash"])
+                candidates_uniques.append(im)
+
+    candidates_uniques.sort(
+        key=lambda x: (-x.get("prioritat", 3), x.get("nativa_horitzontal", False), x.get("area_orig", 0)),
+        reverse=True,
+    )
+    millor_img = _triar_millor_imatge_amb_gemini(
+        candidates_uniques,
+        titol_ref,
+        material_redaccio,
+    )
 
     return meta, millor_img
 
@@ -1158,7 +1522,10 @@ def publicar_a_wordpress(article, imatge, font_nom=""):
         )
         if rm is not None and rm.status_code in (200, 201):
             media_id = rm.json().get("id")
-            print(f"    [IMG WP] Pujada correctament (Media ID: {media_id}, {imatge['ample']}x{imatge['alt']} px)")
+            print(
+                f"    [IMG WP] Pujada correctament (Media ID: {media_id}, {imatge['ample']}x{imatge['alt']} px, "
+                f"origen={imatge.get('origen', '?')}): {imatge.get('url', '')[:160]}"
+            )
         else:
             codi_m = rm.status_code if rm is not None else "sense resposta"
             print(f"    [IMG WP] Avís error pujant imatge (HTTP {codi_m})")
@@ -1235,31 +1602,36 @@ def executar_vigilancia():
     with ThreadPoolExecutor(max_workers=5) as executor:
         futurs = {executor.submit(descobrir_enllacos_nous, f, set_vistos): f for f in totes_fonts}
         for futur in as_completed(futurs):
-            font_cfg, noves_urls, error = futur.result()
+            font_cfg, noves_urls, thumbs_map, error = futur.result()
             if error:
                 print(f"  Avís {font_cfg['nom']}: {error}")
             elif noves_urls:
                 print(f"  {font_cfg['nom']}: {len(noves_urls)} enllaç(os) nou(s)")
-                fonts_amb_novetats.append((font_cfg, noves_urls))
+                fonts_amb_novetats.append((font_cfg, noves_urls, thumbs_map))
 
     ordre_noms = {f["nom"]: idx for idx, f in enumerate(totes_fonts)}
     fonts_amb_novetats.sort(key=lambda x: ordre_noms.get(x[0]["nom"], 999))
 
     webs_publicades = 0
-    for font_cfg, noves_urls in fonts_amb_novetats:
+    for font_cfg, noves_urls, thumbs_map in fonts_amb_novetats:
         if webs_publicades >= MAX_WEBS_PUBLICAR_PER_TANDA:
             break
 
         print(f"\nProcessant novetats de: {font_cfg['nom']}")
         items_candidats = []
+        claus_tanda = set()
         for url in noves_urls:
+            clau = _clau_dedup_url(url)
+            if clau in claus_tanda:
+                continue
+            claus_tanda.add(clau)
             try:
-                text_pag, imatge = extreure_contingut_pagina(url)
+                text_pag, imatges_pag = extreure_contingut_pagina(url, thumb_llistat=thumbs_map.get(url, ""))
                 if len(re.findall(r"\b\w+\b", text_pag)) >= 50:
                     items_candidats.append({
                         "url": url,
                         "text": text_pag,
-                        "imatge": imatge,
+                        "imatges": imatges_pag,
                     })
                 urls_vistos.append(url)
                 set_vistos.add(url)
