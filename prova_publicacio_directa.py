@@ -9,8 +9,8 @@ from google.genai import types
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
-MODELS_CERCA = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-MODELS_REDACCIO = ["gemini-3.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash-lite"]
+MODELS_CERCA = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
 
 # --- CONFIGURACIÓ DE PUBLICACIÓ ---
 CAT_CINEMA_ID = 176
@@ -20,6 +20,12 @@ ESTAT_PUBLICACIO = "publish"
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
+
+
+def normalitzar_toponim_palma(text):
+    if not text:
+        return text
+    return re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", text, flags=re.IGNORECASE)
 
 
 def generar_amb_fallback(client, models, contents, config):
@@ -32,12 +38,13 @@ def generar_amb_fallback(client, models, contents, config):
                 config=config
             )
         except Exception as e:
-            if "404" in str(e) or "NOT_FOUND" in str(e):
-                print(f"Avís: el model {model_name} no està disponible (404), provant següent opció...")
+            err_str = str(e)
+            if any(cod in err_str for cod in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")):
+                print(f"Avís: el model {model_name} no està disponible o sense quota, provant següent opció...")
                 ultim_error = e
                 continue
             raise
-    raise ultim_error
+    raise ultim_error or RuntimeError("Cap model Gemini disponible.")
 
 
 def obtenir_data_divendres():
@@ -48,22 +55,26 @@ def obtenir_data_divendres():
 
 
 def limpiar_y_formatear_html(html):
-    html = re.sub(r"\bPalma\s+de\s+Mallorca\b", "Palma", html, flags=re.IGNORECASE)
+    html = normalitzar_toponim_palma(html)
     html = re.sub(r"^```html\s*", "", html.strip(), flags=re.IGNORECASE)
     html = re.sub(r"\s*```$", "", html.strip())
     html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html)
     html = re.sub(r"\s*\[\d+(?:[\.,\s]+\d+)*\]", "", html)
     soup = BeautifulSoup(html, "html.parser")
+    for h1 in soup.find_all("h1"):
+        h1.name = "h2"
+    for h_sub in soup.find_all(["h3", "h4"]):
+        h_sub.name = "h2"
     for a in soup.find_all("a"):
         a["target"] = "_blank"
         a["rel"] = "noopener noreferrer"
-    return str (soup)
+    return str(soup)
 
 
 def obtenir_o_crear_etiquetes(llista_noms):
     ids = []
     for nom in llista_noms:
-        nom_net = nom.strip()
+        nom_net = normalitzar_toponim_palma(nom.strip())
         if not nom_net:
             continue
         r = requests.get(
@@ -126,15 +137,21 @@ PROHIBIT incloure referències ni atribucions a altres mitjans de comunicació o
 def redactar_estrenes_cat(data_divendres, dossier):
     prompt_sistema = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
-Redacta una crònica periodística en català d'estrenes de cinema a Mallorca per al divendres {data_divendres} a partir, exclusivament, del dossier proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari (sense notes internes, sense propostes de titulars i sense posts de xarxes dins del cos). Aprofita al màxim el material del dossier. Humanitza el text perquè la lectura sigui natural i fluida. Organitza la informació segons la piràmide invertida.
+- **IDIOMA OBLIGATORI — SEMPRE EN CATALÀ:** Encara que alguna fitxa del dossier estigui en castellà, tradueix i redacta TOT l'article íntegrament en català natural i normatiu (respectant únicament noms propis, sales i títols originals de pel·lícules).
+
+Redacta una crònica periodística en català d'estrenes de cinema a Mallorca per al divendres {data_divendres} a partir, exclusivament, del dossier proporcionat, LLESTA PER PUBLICAR DIRECTAMENT al diari (sense notes internes, sense propostes de titulars i sense posts de xarxes dins del cos). Escriu amb rigor informatiu, precisió i pols periodístic real, organitzant la informació segons la piràmide invertida.
+
+LLISTA NEGRA DE CLIXÉS I FÓRMULES DE IA PROHIBIDES (NO LES ESCRIGUIS MAI):
+- PROHIBIT obrir amb frases buides o promocionals com *"la cartellera s'omple de..."*, *"un viatge emocional"*, *"una proposta imperdible"*, *"captivarà el públic"*, *"una cita ineludible"*, *"promet emocionar"*, *"experiència única"*, *"epicentre cultural"*, *"oferta variada"* o *"no es pot perdre"*. Entra DIRECTE als títols i fets concrets des de la primera paraula.
+- PROHIBIT usar crosses burocràtiques o de farciment com *"equipament cultural"*, *"del territori"*, *"per a la ciutadania"*, *"per la seva banda"*, *"posa en valor"* ni tancaments genèrics.
 
 TRACTAMENT DE LA INFORMACIÓ:
-- Mirada periodística: Identifica el fet noticiable principal (l'estrena més potent o el fil conductor de la cartellera) abans de redactar. Aquest fet ha de marcar l'enfocament del lead i l'ordre de la informació. Mantén un to clar, neutral, rigorós i imparcial. No emetis judicis de valor personals ni utilitzis la primera persona.
-- Base estricta: Extreu la màxima informació rellevant del dossier per crear un article profund i complet. NO inventis fets, NO facis suposicions i NO afegeixis dades que no figurin al dossier.
-- Protagonisme absolut per a les pel·lícules (80% cinema, 20% sales): Dedica el gruix de cada paràgraf a explicar bé de què va la pel·lícula, quin enfocament té, qui la dirigeix, qui la protagonitza i quin interès cultural aporta. NO facis llistats mecànics ni paràgrafs buits parlant només de cines.
+- Mirada periodística: Identifica l'estrena més potent o el fil conductor de la cartellera abans de redactar. Aquest fet marca l'enfocament del lead i l'ordre de la informació. Mantén un to clar, neutral, rigorós i imparcial. Mai emetis judicis de valor personals ni utilitzis la primera persona.
+- Base estricta i zero retallades: Extreu TOTA la informació rellevant del dossier (títol original si n'hi ha, direcció, guió, repartiment principal, país, recorregut per festivals o origen literari, argument complet i sales/VOSE). NO inventis fets ni suposis dades fora del dossier.
+- Protagonisme absolut per a les pel·lícules (80% cinema, 20% sales): Dedica el gruix de cada paràgraf a explicar bé de què va la pel·lícula, quin enfocament té, qui la dirigeix, qui la protagonitza i quin context cultural aporta. NO facis llistats mecànics ni paràgrafs buits parlant només de cines.
 - Prohibit repetir fórmules ni dates: La data d'estrena ({data_divendres}) només s'escriu UNA vegada, al primer paràgraf (lead). NO repeteixis mai "també s'estrena divendres", "arriba a Espanya i Mallorca", etc. Per indicar les sales, fes servir una sola frase curta i natural al final del comentari de cada film (ex: "Es pot veure a <strong>CineCiutat</strong> i <strong>Augusta</strong> en VOSE.").
 - Zero citacions d'altres mitjans: PROHIBIT citar o enllaçar altres diaris, revistes o portals externs.
-- Estructura i estil: Piràmide invertida, 5W al lead, frases curtes i fluides, sense tòpics ("epicentre cultural", "oferta variada", "no es pot perdre"). Noms propis, sales de Mallorca i títols originals sense traduir.
+- Estructura i estil: Piràmide invertida, 5W al lead, frases curtes i directes. Noms propis, sales de Mallorca i títols originals sense traduir. Escriu SEMPRE **"Palma"** (PROHIBIT "Palma de Mallorca").
 - SEO i format HTML: Agrupa les pel·lícules en 3 blocs temàtics amb subtítols <h2> descriptius (sense H3 ni H4). Aplica negretes només amb <strong>...</strong> a directors, intèrprets clau, sales/municipis de Mallorca i la data d'estrena. NO afegeixis cap secció de "Dades pràctiques" ni línia <hr> al final.
 - Optimització Yoast SEO: Defineix una "frase_clau" de 2 a 4 paraules (per exemple "estrenes cinema Mallorca" o el nom de la pel·lícula principal + "Mallorca") i assegura't que aquesta frase exacta apareix dins del "titol", dins del primer paràgraf (<p>) del text i dins de la "metadescripcio".
 
@@ -154,7 +171,7 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
         dossier,
         types.GenerateContentConfig(
             system_instruction=prompt_sistema,
-            temperature=0.35,
+            temperature=0.25,
             max_output_tokens=16384,
             response_mime_type="application/json",
         )
@@ -166,13 +183,14 @@ Retorna EXCLUSIVAMENT un objecte JSON vàlid amb aquesta estructura exacta:
 
 
 def publicar_wordpress(article):
+    titol = normalitzar_toponim_palma((article.get("titol") or "").strip())
     contingut_net = limpiar_y_formatear_html(article["contingut_html"])
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
-    metadesc = article.get("metadescripcio", "")
-    frase_clau = article.get("frase_clau", "")
+    metadesc = normalitzar_toponim_palma((article.get("metadescripcio") or "").strip())
+    frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
 
     payload = {
-        "title": article["titol"],
+        "title": titol,
         "content": contingut_net,
         "excerpt": metadesc,
         "status": ESTAT_PUBLICACIO,
@@ -187,7 +205,7 @@ def publicar_wordpress(article):
     resp = requests.post(f"{WP_BASE_URL}/posts", auth=WP_AUTH, json=payload, timeout=30)
     resp.raise_for_status()
     dades = resp.json()
-    print(f"Entrada creada ({ESTAT_PUBLICACIO})! [{article['titol']}] ID: {dades.get('id')} -> {dades.get('link')}")
+    print(f"Entrada creada ({ESTAT_PUBLICACIO})! [{titol}] ID: {dades.get('id')} -> {dades.get('link')}")
 
 
 if __name__ == "__main__":
