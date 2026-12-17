@@ -1957,9 +1957,9 @@ def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraul
     if paraules_font >= 350:
         instruccio_extensio = (
             f"DESENVOLUPAMENT COMPLET OBLIGATORI: El material font conté abundant informació real ({paraules_font} paraules). "
-            "Redacta un article periodístic complet d'entre **320 i 550 paraules** (repartides en 4 a 6 paràgrafs i 2 o 3 subtítols `<h2>`), "
-            "integrant TOTS els fets, xifres econòmiques, fases d'actuació, precedents, terminis i declaracions literals que figuren a la font. "
-            "PROHIBIT limitar-se a un resum curt d'un o dos paràgrafs."
+            "Redacta un article periodístic complet d'entre **350 i 600 paraules** (repartides en 5 a 7 paràgrafs i 2 o 3 subtítols `<h2>`), "
+            "integrant TOTS els fets, dates exactes, horaris, repertoris o títols d'obres, autors, intèrprets, xifres econòmiques, fases d'actuació, precedents, terminis i declaracions literals que figuren a la font. "
+            "PROHIBIT retallar ni resumir el repertori o els detalls concrets."
         )
     else:
         instruccio_extensio = (
@@ -1971,25 +1971,27 @@ def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraul
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
 - **IDIOMA OBLIGATORI — SEMPRE EN CATALÀ (PROHIBIT PUBLICAR EN CASTELLÀ):** Encara que el correu original, l'assumpte, els adjunts o els enllaços estiguin escrits en **castellà** (o en qualsevol altre idioma), **TRADUEIX I REDACTA TOTA LA NOTÍCIA ÍNTEGRAMENT EN CATALÀ NATURAL I NORMATIU** (mantenint en el seu idioma original únicament els noms propis, entitats i títols oficials d'obres o premis). No copiis mai paràgrafs literals en castellà.
 
-Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text dels adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i de les imatges o cartells adjunts) i humanitza la redacció perquè la lectura sigui natural, àgil i fluida.
+Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text dels adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i de les imatges o cartells adjunts) i escriu amb rigor informatiu, precisió i pols periodístic real.
 
 {instruccio_extensio}
 
-REGLES ESTRICTES D'EXACTITUD I ANTI-FARCIMENT (MOLT IMPORTANT):
-- **ZERO PALLA RETÒRICA I ZERO INVENCIONS:** Utilitza EXCLUSIVAMENT els fets, noms, locals, carrers, artistes, grups, cites, xifres i dates que apareixen al material original (text, adjunts, enllaços o imatges adjuntes).
-- **PROHIBIT INCLOURÉ [SPAM] O PARAULES DE FILTRE:** Mai escriguis `[SPAM]`, `SPAM` ni referències a filtres de correu.
-- **PROHIBIT INFLAR AMB TÒPICS BUITS:** NO afegeixis reflexions genèriques sobre "la memòria col·lectiva", "catalitzadors socials", "la dinamització institucional" ni fórmules buides. Omple l'article amb **dades concretes, antecedents, declaracions i detalls del text original**.
-- **PROHIBIT TANCAMENTS INSTITUCIONALS GENÈRICS:** NO acabis MAI l'article ni cap paràgraf amb frases formulàries o buides del tipus *"Tota la informació institucional es troba accessible mitjançant el web..."*, *"Tota la informació es pot consultar al web..."*, *"Per a més informació, visitau..."* o similars. L'article ha d'acabar amb l'última dada periodística rellevant.
-- **PROHIBIT CITAR EL REMITENT DEL CORREU:** No esmentis MAI el nom del cap de premsa o persona que envia el correu (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), ni `salseoapp.com`, ni la data en què s'ha enviat l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`), ni facis referència als "canals de tramitació electrònica".
-- **Fidelitat absoluta als detalls:** Si el text, l'adjunt, l'enllaç o la imatge esmenten partides econòmiques, obres previstes, responsables institucionals, exposicions concretes, artistes, comissaris, establiments, carrers, entitats signants o dates, han d'aparèixer TOTS amb exactitud.
+LLISTA NEGRA DE CLIXÉS I FÓRMULES DE IA PROHIBIDES (NO LES ESCRIGUIS MAI):
+- PROHIBIT obrir amb frases tòpiques o poètiques buides com *"s'ha omplert de música i solidaritat"*, *"ha vibrat amb"*, *"un viatge sonor"*, *"una cita ineludible"*, *"una vetllada màgica"*. Entra DIRECTE al fet concret des de la primera paraula.
+- PROHIBIT usar crosses burocràtiques o de farciment com *"equipament cultural"*, *"del territori"*, *"espai de referència"*, *"per a la ciutadania"*, *"ha remarcat la importància"*, *"posa en valor"*, *"per la seva banda"*, *"catalitzadors socials"*, *"memòria col·lectiva"*, *"dinamització institucional"*.
+- PROHIBIT tancaments institucionals genèrics del tipus *"Tota la informació es pot consultar al web..."* o *"Per a més informació, visitau..."*. L'article acaba amb l'última dada periodística rellevant.
+
+REGLES ESTRICTES D'EXACTITUD, DETALL I CITES LITERALS (MOLT IMPORTANT):
+- **PROHIBIT RESUMIR REPERTORIS, DATES NI ROLS:** Si la font cita dates exactes (dia de la setmana, número i mes), hores, títols de peces o obres, compositors, directors, solistes, entitats beneficiàries, partides econòmiques o l'equip tècnic, **inclou-los TOTS amb precisió** (usa cometes baixes `«...»` per a títols de peces/cançons i cursiva `<em>...</em>` per a títols d'obres majors o lemes).
+- **CITES TEXTUALS OBLIGATÒRIES:** Si el material original inclou declaracions d'autoritats, artistes o organitzadors, reprodueix-ne fragments breus **entrecomillats literalment** (`«...»`) en lloc de parafrasejar-los amb llenguatge institucional pla.
+- **ORDRE TEMÀTIC ESTRICTE:** Agrupa sempre el programa artístic, els intèrprets i l'equip tècnic/escènic dins els blocs artístics corresponents. Si hi ha presència o declaracions institucionals (batles, consellers, presidents), col·loca-les **SEMPRE en un últim subtítol `<h2>` independent** al final de la notícia, sense barrejar-hi dades de l'espectacle ni de l'equip tècnic.
+- **ZERO INVENCIONS I ZERO [SPAM]:** Utilitza EXCLUSIVAMENT dades reals de la font. Mai escriguis `[SPAM]`, `SPAM`, el nom del cap de premsa (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), `salseoapp.com` ni la data d'enviament de l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`).
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
-- **Piràmide invertida i 5W:** Identifica el fet noticiable principal abans de redactar. El primer paràgraf (lead) ha de respondre directament Qui, Què, Quan, On i Per què.
-  * Si la notícia tracta sobre la defensa de la llengua catalana, drets lingüístics o reivindicacions culturals, exposa amb claredat i rigor les demandes, els arguments de les entitats o col·lectius implicats i el context institucional o social, sense diluir-ne el caràcter reivindicatiu amb fórmules burocràtiques.
-  * Si el correu és un nou comunicat, rèplica, actualització o nova fase sobre un assumpte cultural ja tractat prèviament, destaca des de la primera frase quin és el **nou fet, posicionament o decisió** que aporta aquest document.
+- **Piràmide invertida i 5W:** El primer paràgraf (lead) respon directament Qui, Què, Quan (data i hora exactes si consten), On i Per què.
+  * Si la notícia tracta sobre la defensa de la llengua catalana, drets lingüístics o reivindicacions culturals, exposa amb claredat i rigor les demandes, els arguments de les entitats implicades i el context institucional o social.
+  * Si el correu és un nou comunicat, rèplica, actualització o nova fase sobre un assumpte cultural ja tractat prèviament, destaca des de la primera frase quin és el **nou fet, posicionament o decisió**.
   * Si l'acte se celebra fora de Mallorca i compta amb artistes o institucions de Mallorca, destaca'ls des del primer paràgraf.
-- **Frases curtes, dinàmiques i directes:** Vocabulari precís i ric, sense adjectius valoratius ni llenguatge administratiu o promocional. Mai en primera persona.
-- **Noms propis i toponímia:** Respecta l'original dels noms propis, institucions i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT escriure "Palma de Mallorca").
+- **Frases curtes, directes i precises:** Mai en primera persona. Respecta els noms propis i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT "Palma de Mallorca").
 
 ESTRUCTURA HTML NETA:
 - Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr> i sense imatges ni peus de foto inserits).
