@@ -205,7 +205,8 @@ PARAULES_IMATGE_IGNORAR = (
     "fletxa", "flecha", "arrow", "marca-consell", "marca_consell", "cunya", "cunyalila",
     "placeholder", "default", "avatar", "spinner", "loading", "qr",
     "viewstripo.email", "stripo.email", "hero-poster", "home_feature",
-    "wetransfer.com", "gofile.me", "gofile.io", "ajuntament-de-palma", "ajuntament_palma"
+    "wetransfer.com", "gofile.me", "gofile.io", "ajuntament-de-palma", "ajuntament_palma",
+    "cta-cercador", "cercador-noticies", "sala_plens"
 )
 
 EXTENSIONS_IMATGE = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
@@ -910,11 +911,14 @@ def _url_imatge_de_tag(tag, base_url=""):
     attrs_img = (
         "data-src", "data-lazy-src", "data-lazy", "data-original",
         "data-full-url", "data-image", "data-large", "data-splide-lazy",
-        "data-flickity-lazyload", "data-zoom-image", "src"
+        "data-flickity-lazyload", "data-zoom-image", "data-original-src",
+        "data-lazy-srcset", "data-background", "src"
     )
     for attr in attrs_img:
         val = (tag.get(attr) or "").strip()
         if val and not val.startswith("data:"):
+            if "," in val and " " in val:
+                val = [p.strip().split(" ")[0] for p in val.split(",") if p.strip()][-1]
             return urljoin(base_url, val) if base_url else val
     srcset = (tag.get("srcset") or tag.get("data-srcset") or "").strip()
     if srcset:
@@ -1230,51 +1234,97 @@ def _localitzar_contenidor_article(soup, url):
     return soup.body or soup
 
 
-def _recollir_urls_imatge_zona(zona, base_url):
-    candidates = []
+def _recollir_urls_imatge_carrusel(zona, base_url):
+    """Extreu exclusivament imatges que pertanyen a un carrusel/slider/galeria."""
+    if not zona:
+        return []
 
-    carrusels = zona.select(
-        "[class*='carousel'], [class*='carrusel'], [class*='slider'], "
-        "[class*='swiper'], [class*='slick'], [class*='galeria'], [class*='gallery'], figure"
+    selectors = (
+        "[class*='carousel'], [id*='carousel'], "
+        "[class*='carrusel'], [id*='carrusel'], "
+        "[class*='slider'], [id*='slider'], "
+        "[class*='swiper'], [class*='slick'], "
+        "[class*='splide'], [class*='flickity'], "
+        "[class*='gallery'], [class*='galeria'], "
+        "[data-ride='carousel'], [data-testid*='carousel']"
     )
-    zones_ordre = list(carrusels) + [zona]
 
-    for bloc in zones_ordre:
-        for img_tag in bloc.find_all("img"):
-            u = _url_imatge_de_tag(img_tag, base_url=base_url)
-            alt_text = img_tag.get("alt", "")
-            ctx_tag = " ".join(filter(None, [
-                alt_text,
-                img_tag.get("title", ""),
-                bloc.get_text(" ", strip=True)[:180] if bloc is not zona else ""
-            ]))
-            if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
-                candidates.append((u, ctx_tag))
+    blocs = zona.select(selectors)
+    candidates = []
+    vistos = set()
 
-        for source_tag in bloc.find_all("source"):
-            u_s = _url_imatge_de_tag(source_tag, base_url=base_url)
-            if u_s and not any(p in u_s.lower() for p in PARAULES_IMATGE_IGNORAR):
-                candidates.append((u_s, ""))
+    for bloc in blocs:
+        elements = ([bloc] if getattr(bloc, "name", None) == "img" else [])
+        elements.extend(bloc.find_all(["img", "source"]))
 
-        for a_tag in bloc.find_all("a", href=True):
-            href = urljoin(base_url, a_tag["href"].strip())
-            low = href.lower().split("?")[0]
+        for tag in elements:
+            u = _url_imatge_de_tag(tag, base_url=base_url)
+            alt = tag.get("alt", "") or tag.get("title", "")
+            ctx = " ".join(filter(None, [alt, bloc.get_text(" ", strip=True)[:220]]))
+            if u and u not in vistos and not any(p in f"{u} {alt}".lower() for p in PARAULES_IMATGE_IGNORAR):
+                vistos.add(u)
+                candidates.append((u, ctx))
+
+        for elem in [bloc] + bloc.find_all(style=re.compile(r"background-image", re.I)):
+            m = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem.get("style", ""), re.I)
+            if m and m.group(1):
+                u = urljoin(base_url, m.group(1).strip())
+                if u not in vistos and not any(p in u.lower() for p in PARAULES_IMATGE_IGNORAR):
+                    vistos.add(u)
+                    candidates.append((u, bloc.get_text(" ", strip=True)[:220]))
+
+        for a in bloc.find_all("a", href=True):
+            u = urljoin(base_url, a["href"].strip())
+            low = u.lower().split("?")[0]
             if (
                 low.endswith(EXTENSIONS_IMATGE)
                 or "/documents/" in low
                 or "/o/adaptive-media/" in low
-                or "/image/journal/" in href.lower()
+                or "/image/journal/" in u.lower()
                 or "/sites/default/files/" in low
-            ):
-                if not any(p in low for p in PARAULES_IMATGE_IGNORAR):
-                    candidates.append((href, a_tag.get_text(" ", strip=True)[:120]))
+            ) and u not in vistos and not any(p in low for p in PARAULES_IMATGE_IGNORAR):
+                vistos.add(u)
+                candidates.append((u, a.get_text(" ", strip=True)[:160]))
 
-        for elem_bg in bloc.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
-            m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""))
-            if m_bg and m_bg.group(1):
-                u_bg = urljoin(base_url, m_bg.group(1).strip())
-                if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
-                    candidates.append((u_bg, ""))
+    return candidates
+
+
+def _recollir_urls_imatge_zona(zona, base_url):
+    """Recull imatges de contingut general; el carrusel es tracta separadament."""
+    candidates = []
+    if not zona:
+        return candidates
+
+    for img_tag in zona.find_all("img"):
+        u = _url_imatge_de_tag(img_tag, base_url=base_url)
+        alt_text = img_tag.get("alt", "")
+        ctx_tag = " ".join(filter(None, [alt_text, img_tag.get("title", "")]))
+        if u and not any(p in f"{u} {alt_text}".lower() for p in PARAULES_IMATGE_IGNORAR):
+            candidates.append((u, ctx_tag))
+
+    for source_tag in zona.find_all("source"):
+        u_s = _url_imatge_de_tag(source_tag, base_url=base_url)
+        if u_s and not any(p in u_s.lower() for p in PARAULES_IMATGE_IGNORAR):
+            candidates.append((u_s, ""))
+
+    for a_tag in zona.find_all("a", href=True):
+        href = urljoin(base_url, a_tag["href"].strip())
+        low = href.lower().split("?")[0]
+        if (
+            low.endswith(EXTENSIONS_IMATGE)
+            or "/documents/" in low
+            or "/o/adaptive-media/" in low
+            or "/image/journal/" in href.lower()
+            or "/sites/default/files/" in low
+        ) and not any(p in low for p in PARAULES_IMATGE_IGNORAR):
+            candidates.append((href, a_tag.get_text(" ", strip=True)[:120]))
+
+    for elem_bg in zona.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
+        m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""), re.IGNORECASE)
+        if m_bg and m_bg.group(1):
+            u_bg = urljoin(base_url, m_bg.group(1).strip())
+            if not any(p in u_bg.lower() for p in PARAULES_IMATGE_IGNORAR):
+                candidates.append((u_bg, ""))
 
     return candidates
 
@@ -1315,8 +1365,6 @@ def llegir_enllac_nota_premsa(url):
             return txt_pdf[:12000], imgs_pdf
 
         raw_html = r.text
-        urls_brut_liferay = _recollir_urls_liferay_html_brut(raw_html, url)
-
         soup = BeautifulSoup(raw_html, "html.parser")
         imatges_web = []
         vistos_hash = set()
@@ -1353,35 +1401,48 @@ def llegir_enllac_nota_premsa(url):
             lateral.decompose()
 
         contenidor = _localitzar_contenidor_article(soup, url)
-
         vistes_zona = set()
-        for u, ctx_i in _recollir_urls_imatge_zona(contenidor, url):
+
+        # 1) Prioritat absoluta: carrusel dins el contingut de la notícia
+        for u, ctx_i in _recollir_urls_imatge_carrusel(contenidor, url):
             if u not in vistes_zona:
                 vistes_zona.add(u)
-                afegir_si_valida(u, ctx_i, "IMG WEB article", prioritat_web=0)
+                afegir_si_valida(u, ctx_i, "IMG WEB CARRUSEL", prioritat_web=0)
                 if len(imatges_web) >= 4:
                     break
 
-        if not imatges_web and urls_brut_liferay:
-            for u, ctx_i in urls_brut_liferay[:14]:
+        # 2) URLs Liferay EXCLUSIVAMENT dins el contenidor de la notícia (no tota la web)
+        if not imatges_web:
+            urls_liferay_article = _recollir_urls_liferay_html_brut(str(contenidor), url)
+            for u, ctx_i in urls_liferay_article[:16]:
                 if u not in vistes_zona:
                     vistes_zona.add(u)
-                    afegir_si_valida(u, ctx_i, "IMG WEB carrusel", prioritat_web=0)
+                    afegir_si_valida(u, ctx_i, "IMG WEB LIFERAY ARTICLE", prioritat_web=0)
                     if len(imatges_web) >= 4:
                         break
 
+        # 3) Imatges generals del cos de la notícia
+        if not imatges_web:
+            for u, ctx_i in _recollir_urls_imatge_zona(contenidor, url):
+                if u not in vistes_zona:
+                    vistes_zona.add(u)
+                    afegir_si_valida(u, ctx_i, "IMG WEB ARTICLE", prioritat_web=1)
+                    if len(imatges_web) >= 4:
+                        break
+
+        # 4) Darrer recurs: imatges generals de la pàgina o meta og:image
         cos_general = soup.select_one("main, #main-content") or soup.body or soup
         if not imatges_web and cos_general is not contenidor:
             for u, ctx_i in _recollir_urls_imatge_zona(cos_general, url):
                 if u not in vistes_zona:
                     vistes_zona.add(u)
-                    afegir_si_valida(u, ctx_i, "IMG WEB pàgina", prioritat_web=1)
+                    afegir_si_valida(u, ctx_i, "IMG WEB PÀGINA", prioritat_web=2)
                     if len(imatges_web) >= 4:
                         break
 
         if not imatges_web:
             for u_meta in meta_urls:
-                afegir_si_valida(u_meta, "", "IMG WEB meta", prioritat_web=2)
+                afegir_si_valida(u_meta, "", "IMG WEB META", prioritat_web=2)
 
         text = contenidor.get_text(separator="\n", strip=True)
         linies = [l.strip() for l in text.splitlines() if len(l.strip()) > 2]
