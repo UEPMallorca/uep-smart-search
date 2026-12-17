@@ -36,6 +36,7 @@ MAX_CORREUS_PER_EXECUCIO = 20
 IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 MAX_MIDA_IMATGE_PX = 1200
 MAX_MIDA_IMATGE_LECTURA_PX = 1600
+MAX_VIDEOS_YOUTUBE = 2
 
 # Remitents verificats del sistema d'edició (no es descarten mai, però sempre es redacten sota les mateixes normes en català)
 CORREUS_EDITOR = ("hola@salseoapp.com",)
@@ -119,6 +120,7 @@ SCHEMA_FASE1 = types.Schema(
         "esdeveniment_data_iso": types.Schema(type=types.Type.STRING),
         "esdeveniment_hora_iso": types.Schema(type=types.Type.STRING),
         "esdeveniment_lloc": types.Schema(type=types.Type.STRING),
+        "videos_youtube_valids": types.Schema(type=types.Type.ARRAY, items=types.Schema(type=types.Type.INTEGER)),
     },
     required=[
         "es_embargada",
@@ -132,6 +134,7 @@ SCHEMA_FASE1 = types.Schema(
         "esdeveniment_data_iso",
         "esdeveniment_hora_iso",
         "esdeveniment_lloc",
+        "videos_youtube_valids",
     ],
 )
 
@@ -153,9 +156,26 @@ SCHEMA_CRONICA = types.Schema(
     ],
 )
 
+PATRO_YOUTUBE_ID = re.compile(
+    r"(?:https?://)?(?:www\.|m\.)?"
+    r"(?:(?:youtube|youtube-nocookie)\.com/(?:watch\?(?:[^\"'\s<>]*&)?v=|embed/|shorts/|live/)|youtu\.be/)"
+    r"([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+
+DOMINIS_TRACKING_VIDEO = (
+    "list-manage.com", "mailchi.mp", "acblnk.com", "hubspot",
+    "mailjet", "sendgrid", "brevo", "sendinblue", "mj.am",
+)
+
+PARAULES_LINK_VIDEO_TRACKING = (
+    "youtube", "video", "vídeo", "videoclip", "trailer", "tràiler",
+    "teaser", "clip", "mira el", "ver el", "veure el", "ver vídeo", "veure vídeo",
+)
+
 DOMINIS_ENLLAC_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
-    "youtu.be", "tiktok.com", "linkedin.com", "whatsapp.com", "t.me",
+    "youtu.be", "youtube-nocookie.com", "tiktok.com", "linkedin.com", "whatsapp.com", "t.me",
     "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com",
     "images.acblnk.com", "viewstripo.email", "stripo.email",
     "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com",
@@ -818,6 +838,168 @@ def _convertir_cronica_a_html_integre(text_original, titol_entrada=""):
         paragrafs_nets.append(f"<p>{html_lib.escape(linia)}</p>")
 
     return "\n".join(paragrafs_nets)
+
+
+def _resoldre_url_youtube_tracking(href):
+    """Resol redireccions de rastreig (p. ex. Mailchimp) per descobrir si apunten a un vídeo de YouTube."""
+    try:
+        r = requests.head(
+            href,
+            headers={"User-Agent": BROWSER_HEADERS["User-Agent"]},
+            allow_redirects=True,
+            timeout=6,
+        )
+        m = PATRO_YOUTUBE_ID.search(r.url or "")
+        if m:
+            return m.group(1)
+        if r.status_code in (400, 403, 405, 501):
+            r_get = requests.get(
+                href,
+                headers={"User-Agent": BROWSER_HEADERS["User-Agent"]},
+                allow_redirects=True,
+                stream=True,
+                timeout=6,
+            )
+            url_final = r_get.url or ""
+            r_get.close()
+            m2 = PATRO_YOUTUBE_ID.search(url_final)
+            if m2:
+                return m2.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def extreure_videos_youtube(cos_html, cos_text, max_candidats=3):
+    """Detecta i valida via oEmbed vídeos de YouTube presents exclusivament al cos del correu."""
+    ids = []
+    soup_vid = None
+    html_net = ""
+    if cos_html:
+        soup_vid = BeautifulSoup(cos_html, "html.parser")
+        for tag_s in soup_vid(["script", "style", "head", "title"]):
+            tag_s.decompose()
+        html_net = html_lib.unescape(str(soup_vid))
+
+    text_font = f"{html_net}\n{cos_text or ''}"
+    for vid in PATRO_YOUTUBE_ID.findall(text_font):
+        if vid not in ids:
+            ids.append(vid)
+
+    # Si el newsletter usa enllaços de seguiment (Mailchimp, etc.), resolem només els que anuncien vídeo
+    if soup_vid and len(ids) < max_candidats:
+        intents_tracking = 0
+        vistos_href = set()
+        for a in soup_vid.find_all("a", href=True):
+            if intents_tracking >= 4 or len(ids) >= max_candidats:
+                break
+            href = a["href"].strip()
+            low_href = href.lower()
+            if href in vistos_href or not href.startswith(("http://", "https://")):
+                continue
+            if not any(dom in low_href for dom in DOMINIS_TRACKING_VIDEO):
+                continue
+            if any(bad in low_href for bad in PARAULES_ENLLAC_IGNORAR):
+                continue
+
+            img_alt = " ".join((img.get("alt") or "") for img in a.find_all("img"))
+            pista = " ".join(filter(None, [
+                a.get_text(" ", strip=True),
+                a.get("title") or "",
+                a.get("aria-label") or "",
+                img_alt,
+            ])).lower()
+            if any(bad in pista for bad in ("unsubscribe", "baixa", "baja", "privac", "aviso legal", "avis legal")):
+                continue
+            if not any(k in pista for k in PARAULES_LINK_VIDEO_TRACKING):
+                continue
+
+            vistos_href.add(href)
+            intents_tracking += 1
+            vid_resolt = _resoldre_url_youtube_tracking(href)
+            if vid_resolt and vid_resolt not in ids:
+                print(f"  [YOUTUBE] Enllaç de seguiment resolt -> vídeo {vid_resolt}")
+                ids.append(vid_resolt)
+
+    videos = []
+    for vid in ids:
+        if len(videos) >= max_candidats:
+            break
+        url_watch = f"https://www.youtube.com/watch?v={vid}"
+        try:
+            r = requests.get(
+                "https://www.youtube.com/oembed",
+                params={"url": url_watch, "format": "json"},
+                headers={"User-Agent": BROWSER_HEADERS["User-Agent"]},
+                timeout=10,
+            )
+            if r.status_code == 200:
+                dades = r.json()
+                titol_v = (dades.get("title") or "").strip()
+                thumb_v = (dades.get("thumbnail_url") or "").strip()
+                print(f"  [YOUTUBE] Detectat i validat: {url_watch} | '{titol_v[:70]}'")
+                videos.append({
+                    "id": vid,
+                    "url": url_watch,
+                    "titol": titol_v,
+                    "thumb": thumb_v,
+                })
+            else:
+                print(f"  [YOUTUBE] Vídeo {vid} no disponible o sense inserció permesa (HTTP {r.status_code}).")
+        except Exception as e:
+            print(f"  [YOUTUBE] Avís consultant oEmbed de {vid}: {e}")
+
+    return videos
+
+
+def inserir_videos_youtube_html(html_final, videos_youtube):
+    """Insereix la URL de YouTube en paràgraf net per activar l'auto-embed natiu (oEmbed) de WordPress."""
+    if not videos_youtube:
+        return html_final
+
+    blocs_nous = []
+    for v in videos_youtube[:MAX_VIDEOS_YOUTUBE]:
+        vid = (v.get("id") or "").strip()
+        url_watch = (v.get("url") or "").strip()
+        if not vid or not url_watch:
+            continue
+        if re.search(rf"(?:youtube(?:-nocookie)?\.com|youtu\.be)[^\s<>\"']*{re.escape(vid)}", html_final, re.IGNORECASE):
+            continue
+        blocs_nous.append(f"<p>{url_watch}</p>")
+
+    if not blocs_nous:
+        return html_final
+
+    bloc_unificat = "\n\n".join(blocs_nous)
+    m_dp = re.search(r"<h2[^>]*>\s*Dades\s+pr[aà]ctiques\s*</h2>", html_final, flags=re.IGNORECASE)
+    if m_dp:
+        pos = m_dp.start()
+        return f"{html_final[:pos].rstrip()}\n\n{bloc_unificat}\n\n{html_final[pos:].lstrip()}"
+    return f"{html_final.rstrip()}\n\n{bloc_unificat}"
+
+
+def obtenir_miniatura_youtube(videos_youtube):
+    """Miniatura de suport quan el correu i la web no aporten cap fotografia vàlida."""
+    for v in (videos_youtube or []):
+        vid = (v.get("id") or "").strip()
+        if not vid:
+            continue
+        candidates_url = [f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"]
+        if v.get("thumb"):
+            candidates_url.append(v["thumb"])
+        for u in candidates_url:
+            try:
+                r = _peticio_http_externa(u, timeout=12)
+                if r.status_code != 200:
+                    continue
+                # Nom 'video-{vid}.jpg' per evitar coincidir amb 'youtube' a PARAULES_IMATGE_IGNORAR
+                im = validar_imatge(r.content, f"video-{vid}.jpg", mode_lectura=False)
+                if im:
+                    print(f"  [IMG YOUTUBE] Miniatura de suport obtinguda per a {vid} ({im['ample']}x{im['alt']} px)")
+                    return im
+            except Exception:
+                continue
+    return None
 
 
 def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
@@ -1852,6 +2034,9 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     else:
         cos_text = cos_pla or cos_de_html
 
+    # Vídeos de YouTube cercats estrictament al cos visible del correu (sense adjunts ni webs externes)
+    videos_youtube = extreure_videos_youtube(cos_html, cos_text, max_candidats=3)
+
     enllacos = extreure_enllacos_utils(cos_html, cos_text)
     textos_web = []
     imatges_web = []
@@ -1931,6 +2116,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         "adjunts_text": "\n\n".join(adjunts_text),
         "textos_web": "\n\n".join(textos_web)[:15000],
         "enllacos": [u for u in enllacos if not _es_url_index_generic(u)],
+        "videos_youtube": videos_youtube,
         "imatges": imatges_finals,
         "imatges_lectura": imatges_lectura_finals,
         "pdfs_escanejats": pdfs_escanejats[:1],
@@ -1945,6 +2131,18 @@ def _construir_material_base(correu, incloure_avis_imatges=True):
         enllacos_info.append(f"- Domini web del remitent: {correu['web_remitent']}")
     bloc_enllacos = "\n".join(enllacos_info) if enllacos_info else "Cap enllaç extern detectat."
 
+    bloc_videos = ""
+    if correu.get("videos_youtube"):
+        linies_vid = [
+            f"- VIDEO {i}: {v.get('titol') or '(sense títol)'} | {v['url']}"
+            for i, v in enumerate(correu["videos_youtube"], start=1)
+        ]
+        bloc_videos = (
+            "\n--- VÍDEOS DE YOUTUBE DETECTATS AL COS DEL CORREU ---\n"
+            + "\n".join(linies_vid)
+            + "\n"
+        )
+
     avis_imatges = ""
     if incloure_avis_imatges and correu.get("imatges_lectura"):
         avis_imatges = (
@@ -1957,6 +2155,7 @@ def _construir_material_base(correu, incloure_avis_imatges=True):
         f"ASSUMPTE: {netejar_etiqueta_spam(correu['assumpte'])}\n"
         f"DATA_ENVIAMENT_EMAIL_IGNORAR: {correu['data']}\n\n"
         f"--- ENLLAÇOS I WEB DEL REMITENT ---\n{bloc_enllacos}\n"
+        f"{bloc_videos}"
         f"{avis_imatges}\n"
         f"--- COS DEL MISSATGE ---\n{netejar_etiqueta_spam(correu['cos_text'])}\n\n"
         f"{correu['adjunts_text']}\n\n"
@@ -2071,6 +2270,7 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
     metadades["autor_nom"] = autor_cfg["nom_canon"]
     metadades["wp_author_id"] = wp_author_id
     metadades["contingut_html"] = html_integre
+    metadades["videos_youtube"] = (correu.get("videos_youtube") or [])[:MAX_VIDEOS_YOUTUBE]
     metadades["esdeveniment_data_iso"] = ""
     metadades["esdeveniment_hora_iso"] = ""
     metadades["esdeveniment_lloc"] = ""
@@ -2150,6 +2350,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
 - **Frase clau SEO (`"frase_clau"`):** Ha de ser concreta i vinculada al protagonista, títol o lloc real (2 a 4 paraules, p. ex. nom de l'autor/a, títol del llibre, grup o espectacle + context). **PROHIBIT** fer servir genèrics buits com *"novetats literàries"*, *"actualitat cultural"* o *"notícies culturals"*.
 - **Meta descripció:** Màxim 140 caràcters **en català** incloent la `frase_clau` (2 a 4 paraules en català).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
+- **Vídeos de YouTube (`"videos_youtube_valids"`):** Si apareix la secció `VÍDEOS DE YOUTUBE DETECTATS AL COS DEL CORREU`, retorna la llista d'índexs numèrics (1, 2...) dels vídeos que pertanyin realment a aquesta notícia o acte (com a màxim {MAX_VIDEOS_YOUTUBE}). Descarta vídeos genèrics de canal corporatiu, vídeos de signatura o sense relació directa amb el fet principal. Si no n'hi ha cap o cap no encaixa, retorna `[]`.
 - **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
   - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
@@ -2227,7 +2428,7 @@ TRACTAMENT I ESTIL PERIODÍSTIC:
 - **Frases curtes, directes i precises:** Mai en primera persona. Respecta els noms propis i títols d'obres sense traduir-los. Escriu SEMPRE **"Palma"** (PROHIBIT "Palma de Mallorca").
 
 ESTRUCTURA HTML NETA:
-- Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr> i sense imatges ni peus de foto inserits).
+- Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr>, sense imatges ni peus de foto inserits i sense `<iframe>` ni URLs de YouTube inserides; els vídeos validats s'insereixen automàticament després).
 - **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4). Si la notícia és curta (menys de 220 paraules), no posis cap subtítol `<h2>`.
 - **Llistes dins del cos:** Si la nota detalla diverses cites futures, actuacions previstes o exposicions d'una temporada, pots presentar-les amb una llista clara `<ul><li><strong>Títol / Data:</strong> descripció...</li></ul>`.
 - **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" una vegada al primer paràgraf i, com a molt, una altra vegada a la resta de l'article **NOMÉS si encaixa de forma completament natural**. Si sona artificial o repetitiva, omet la segona aparició.
@@ -2291,6 +2492,22 @@ def processar_amb_gemini(correu, entrades_existents_wp):
     )
     if not es_editor and (metadades.get("es_embargada") or not metadades.get("es_noticia_cultural_mallorca")):
         return metadades
+
+    videos_correu = correu.get("videos_youtube") or []
+    if videos_correu:
+        indices_v = [
+            int(i) for i in (metadades.get("videos_youtube_valids") or [])
+            if isinstance(i, int) and 1 <= i <= len(videos_correu)
+        ]
+        videos_valids = [videos_correu[i - 1] for i in dict.fromkeys(indices_v)][:MAX_VIDEOS_YOUTUBE]
+        metadades["videos_youtube"] = videos_valids
+        if videos_valids:
+            resum_v = ", ".join(f"{v['id']} ('{v.get('titol', '')[:50]}')" for v in videos_valids)
+            print(f"  [YOUTUBE] Seleccionats per inserir ({len(videos_valids)}): {resum_v}")
+        else:
+            print("  [YOUTUBE] Cap vídeo del correu seleccionat com a pertinent per a la notícia.")
+    else:
+        metadades["videos_youtube"] = []
 
     metadades["es_editor"] = es_editor
     etiqueta_log = "[TITULAR EDITOR]" if es_editor else "[TITULAR PERIODÍSTIC]"
@@ -2373,7 +2590,8 @@ def netejar_html(html, preservar_paragrafs=False):
         h1.name = "h2"
     for h_sub in soup.find_all(["h3", "h4"]):
         h_sub.name = "h2"
-    for img_extra in soup.find_all(["img", "figure"]):
+    tags_eliminar = ["img", "figure"] if preservar_paragrafs else ["img", "figure", "iframe"]
+    for img_extra in soup.find_all(tags_eliminar):
         img_extra.decompose()
     if not preservar_paragrafs:
         _eliminar_paragrafs_farciment_institucional(soup)
@@ -2442,6 +2660,7 @@ def crear_entrada_wordpress(article, imatges_correu):
 
     es_cronica = bool(article.get("es_cronica_integra"))
     wp_author_id = article.get("wp_author_id")
+    videos_youtube = article.get("videos_youtube") or []
 
     if es_cronica:
         titol = netejar_etiqueta_spam((article.get("titol") or "").strip())
@@ -2454,12 +2673,18 @@ def crear_entrada_wordpress(article, imatges_correu):
         frase_clau = normalitzar_toponim_palma((article.get("frase_clau") or "").strip())
         contingut_final = netejar_html(article.get("contingut_html") or "", preservar_paragrafs=False)
 
+    contingut_final = inserir_videos_youtube_html(contingut_final, videos_youtube)
+
     cat_ids = obtenir_id_categoria_wp(article.get("categoria_slug", "cultura"))
     tag_ids = obtenir_o_crear_etiquetes(article.get("etiquetes", []))
 
+    imatge_portada = imatges_correu[0] if imatges_correu else None
+    if not imatge_portada and videos_youtube:
+        imatge_portada = obtenir_miniatura_youtube(videos_youtube)
+
     media_id_principal = None
-    if imatges_correu:
-        media_id_principal = pujar_imatge_wordpress(imatges_correu[0], titol)
+    if imatge_portada:
+        media_id_principal = pujar_imatge_wordpress(imatge_portada, titol)
         time.sleep(1.5)
 
     te_acf, acf_dict = construir_payload_acf(article)
@@ -2524,7 +2749,8 @@ def crear_entrada_wordpress(article, imatges_correu):
         if te_acf else ""
     )
     info_autor = f" | Autor: {article.get('autor_nom', 'Redacció')}" if es_cronica else ""
-    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {featured_actual or 'Cap'}{info_autor}{info_ev})")
+    info_yt = f" | YouTube: {len(videos_youtube)}" if videos_youtube else ""
+    print(f"  -> Entrada creada ({ESTAT_PUBLICACIO}): [{titol}] ID: {post_id} (Portada: {featured_actual or 'Cap'}{info_autor}{info_yt}{info_ev})")
     return f"{titol} — {metadesc}"
 
 
