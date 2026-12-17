@@ -206,7 +206,8 @@ PARAULES_IMATGE_IGNORAR = (
     "placeholder", "default", "avatar", "spinner", "loading", "qr",
     "viewstripo.email", "stripo.email", "hero-poster", "home_feature",
     "wetransfer.com", "gofile.me", "gofile.io", "ajuntament-de-palma", "ajuntament_palma",
-    "cta-cercador", "cercador-noticies", "sala_plens"
+    "cta-cercador", "cercador-noticies", "sala_plens",
+    "monkey_rewards", "intuit-mc-rewards"
 )
 
 EXTENSIONS_IMATGE = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
@@ -1619,11 +1620,20 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             elif img_lec:
                 print(f"  [IMG LECTURA/COMUNICAT] Trobada per llegir text: '{filename or content_type}' ({img_lec['ample']}x{img_lec['alt']} px)")
 
-    cos_text = "\n".join(text_pla).strip()
+    cos_pla = "\n".join(text_pla).strip()
     cos_html = "\n".join(text_html).strip()
-    if not cos_text and cos_html:
-        soup = BeautifulSoup(cos_html, "html.parser")
-        cos_text = netejar_etiqueta_spam(soup.get_text(separator="\n", strip=True))
+    cos_de_html = ""
+    if cos_html:
+        soup_cos = BeautifulSoup(cos_html, "html.parser")
+        for tag_s in soup_cos(["script", "style", "head", "title"]):
+            tag_s.decompose()
+        cos_de_html = netejar_etiqueta_spam(soup_cos.get_text(separator="\n", strip=True))
+
+    # Prioritzam sempre l'HTML visible (evita textos antics ocults en plantilles duplicades de Mailchimp)
+    if len(cos_de_html) >= 80:
+        cos_text = cos_de_html
+    else:
+        cos_text = cos_pla or cos_de_html
 
     enllacos = extreure_enllacos_utils(cos_html, cos_text)
     textos_web = []
