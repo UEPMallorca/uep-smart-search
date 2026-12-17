@@ -217,6 +217,12 @@ PARAMETRES_RASTREIG = {
     "mc_cid", "mc_eid", "fbclid", "gclid", "_hsenc", "_hsmi"
 }
 
+STOPWORDS_SLUG_WEB = {
+    "amb", "per", "dels", "les", "del", "una", "uns", "unes", "que", "mes",
+    "sobre", "entre", "des", "com", "nota", "premsa", "mallorca", "palma",
+    "consell", "ajuntament", "govern", "illes", "balears"
+}
+
 PATRONS_EMBARGAMENT_PREMSA = (
     re.compile(
         r"\b(?:not[ií]cia|nota(?:\s+de\s+pre(?:msa|nsa))?|informaci[oó]n?|comunicat|comunicado|contingut|contenido|material)\s+embargad[ao]s?\b",
@@ -264,17 +270,25 @@ PATRONS_FARCIMENT_INSTITUCIONAL = (
     ),
 )
 
+PATRONS_FITXA_EDITORIAL = (
+    re.compile(r"\b\d{1,5}\s*p[aà]gines\b", re.IGNORECASE),
+    re.compile(r"\b(?:carton[eé]|r[uú]stica|tapa\s+dura|tapa\s+tova|enquadernaci[oó]|sobrecoberta|solapes)\b", re.IGNORECASE),
+    re.compile(r"\b(?:isbn|dip[oò]sit\s+legal|p\.?v\.?p\.?)\b", re.IGNORECASE),
+    re.compile(r"\b\d+(?:[.,]\d{1,2})?\s*(?:euros|€)\b", re.IGNORECASE),
+)
+
+PATRO_SALVAGUARDA_FITXA = re.compile(
+    r"\b(?:entrada|entrades|taquilla|concert|espectacle|funci[oó]|teatre|"
+    r"subvenci[oó]|pressupost|dotaci[oó]|inversi[oó]|beca|premi|"
+    r"presentaci[oó]|es\s+presenta|dilluns|dimarts|dimecres|dijous|divendres|dissabte|diumenge)\b",
+    re.IGNORECASE,
+)
+
 SOROLL_OLE2_DOC = (
     "Root Entry", "WordDocument", "SummaryInformation", "DocumentSummaryInformation",
     "CompObj", "MsoDataStore", "Microsoft Word", "Normal.dot", "Times New Roman",
     "Calibri", "Word.Document", "HYPERLINK", "MERGEFORMAT", "PAGEREF", "bjbj"
 )
-
-STOPWORDS_SLUG_WEB = {
-    "amb", "per", "dels", "les", "del", "una", "uns", "unes", "que", "mes",
-    "sobre", "entre", "des", "com", "nota", "premsa", "mallorca", "palma",
-    "consell", "ajuntament", "govern", "illes", "balears"
-}
 
 
 def _extreure_bytes_fetch(fetch_data):
@@ -414,6 +428,40 @@ def _eliminar_paragrafs_farciment_institucional(soup):
             p.decompose()
 
 
+def _eliminar_frases_fitxa_editorial(soup):
+    """Elimina frases soltes de fitxa comercial de llibre (pàgines + cartoné/ISBN/preu) sense tocar entrades ni actes."""
+    for p in list(soup.find_all("p")):
+        if p.find(["ul", "ol", "table"]):
+            continue
+        inner_html = p.decode_contents()
+        frases = re.split(r'(?<=[.!?])\s+(?=(?:<[^>]+>)*[A-ZÀ-Ý«"“])', inner_html)
+        conservades = []
+        canviat = False
+
+        for frag in frases:
+            pla = BeautifulSoup(frag, "html.parser").get_text(" ", strip=True)
+            es_fitxa_pura = (
+                len(pla) <= 220
+                and not re.search(r"<a\b", frag, re.IGNORECASE)
+                and not PATRO_SALVAGUARDA_FITXA.search(pla)
+                and sum(1 for pat in PATRONS_FITXA_EDITORIAL if pat.search(pla)) >= 2
+            )
+            if es_fitxa_pura:
+                canviat = True
+            else:
+                conservades.append(frag)
+
+        if canviat:
+            if conservades:
+                nou_inner = " ".join(conservades).strip()
+                p.clear()
+                frag_soup = BeautifulSoup(nou_inner, "html.parser")
+                for node in list(frag_soup.contents):
+                    p.append(node)
+            else:
+                p.decompose()
+
+
 def comptar_paraules_html(html):
     if not html:
         return 0
@@ -548,7 +596,7 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
                 ultim_error = e
                 time.sleep(4 * (intent + 1))
         if timeouts_conn >= 2:
-            break
+            break  # Mateixa IP i port 443: index.php?rest_route= no evita el bloqueig
     if ultim_error:
         raise ultim_error
     return None
@@ -1226,7 +1274,7 @@ def extreure_imatges_html(html_body, forcar_editor=False):
         vistes.add(u)
         img_lec = _descarregar_imatge_url(u, mode_lectura=True, forcar_editor=forcar_editor)
         if img_lec:
-            print(f"  [IMG HTML] Trobada: {u[:120]} ({img_lec['ample']}x{img_lec['alt']} px)")
+            print(f"  [IMG HTML] Trobada: {u[:80]} ({img_lec['ample']}x{img_lec['alt']} px)")
             imatges_lectura.append(img_lec)
             img_por = _descarregar_imatge_url(
                 u,
@@ -1307,7 +1355,7 @@ def _localitzar_contenidor_article(soup, url):
             arrel = portlet
             en_portlet = True
 
-    # 2) Cercar per p_r_p_assetEntryId dins el portlet
+    # 2) Cerca per p_r_p_assetEntryId dins el portlet
     if asset_id:
         anchor = arrel.find(id=asset_id) or arrel.find(id=re.compile(rf"_{re.escape(asset_id)}$"))
         if anchor:
@@ -1318,7 +1366,7 @@ def _localitzar_contenidor_article(soup, url):
             if p_portlet and len(p_portlet.select(".asset-full-content")) <= 1 and not _conte_multiples_noticies(p_portlet):
                 return p_portlet, True, f"asset_id_portlet:{asset_id}"
 
-    # 3) Cercar el titular que coincideixi amb el slug de l'URL i pujar fins a abastar el seu carrusel
+    # 3) Cerca del titular que coincideixi amb el slug de l'URL i puja fins a incloure el seu carrusel
     if len(tokens_slug) >= 3:
         millor_titol = None
         millor_score = 0
@@ -1419,7 +1467,11 @@ def _recollir_urls_imatge_carrusel(zona, base_url):
         for tag in elements:
             u = _url_imatge_de_tag(tag, base_url=base_url)
             alt = tag.get("alt", "") or tag.get("title", "")
-            ctx = " ".join(filter(None, [alt, bloc.get_text(" ", strip=True)[:220]]))
+            cap = ""
+            fig = tag.find_parent("figure")
+            if fig and fig.find("figcaption"):
+                cap = fig.find("figcaption").get_text(" ", strip=True)
+            ctx = " ".join(filter(None, [alt, cap, bloc.get_text(" ", strip=True)[:220]]))
             if u and u not in vistos and not any(p in unquote(f"{u} {alt}").lower() for p in PARAULES_IMATGE_IGNORAR):
                 vistos.add(u)
                 candidates.append((u, ctx))
@@ -1457,8 +1509,12 @@ def _recollir_urls_imatge_zona(zona, base_url):
 
     for img_tag in zona.find_all("img"):
         u = _url_imatge_de_tag(img_tag, base_url=base_url)
-        alt_text = img_tag.get("alt", "")
-        ctx_tag = " ".join(filter(None, [alt_text, img_tag.get("title", "")]))
+        alt_text = img_tag.get("alt", "") or img_tag.get("title", "")
+        cap = ""
+        fig = img_tag.find_parent("figure")
+        if fig and fig.find("figcaption"):
+            cap = fig.find("figcaption").get_text(" ", strip=True)
+        ctx_tag = " ".join(filter(None, [alt_text, cap]))
         if u and u not in vistos and not any(p in unquote(f"{u} {alt_text}").lower() for p in PARAULES_IMATGE_IGNORAR):
             vistos.add(u)
             candidates.append((u, ctx_tag))
@@ -1542,7 +1598,7 @@ def llegir_enllac_nota_premsa(url):
                 if not any(p in unquote(u_meta).lower() for p in PARAULES_IMATGE_IGNORAR):
                     meta_urls.append(u_meta)
 
-        # No borram <script>, <noscript>, <form> ni [class*='header'] abans d'aïllar l'article
+        # No esborram <script>, <noscript>, <form> ni [class*='header'] abans d'aïllar l'article
         for tag in soup(["nav", "footer", "aside", "dialog"]):
             tag.decompose()
         for lateral in soup.select(
@@ -1857,8 +1913,8 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
 
     if imatges_finals:
         print(
-            f"  [IMG DESTACADA] Seleccionada única imatge: {imatges_finals[0]['ample']}x{imatges_finals[0]['alt']} px "
-            f"({imatges_finals[0].get('origen_web', 'correu')}): {imatges_finals[0].get('nom_ref', '')[:160]}"
+            f"  [IMG DESTACADA] Seleccionada única imatge ({imatges_finals[0]['ample']}x{imatges_finals[0]['alt']} px): "
+            f"{imatges_finals[0].get('nom_ref', '')[:160]}"
         )
     else:
         print("  [IMG] Cap imatge de portada detectada en aquest correu.")
@@ -2091,10 +2147,10 @@ LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
 - **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic **en català** de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Mai incloguis `[SPAM]` ni la paraula `spam`. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
+- **Frase clau SEO (`"frase_clau"`):** Ha de ser concreta i vinculada al protagonista, títol o lloc real (2 a 4 paraules, p. ex. nom de l'autor/a, títol del llibre, grup o espectacle + context). **PROHIBIT** fer servir genèrics buits com *"novetats literàries"*, *"actualitat cultural"* o *"notícies culturals"*.
 - **Meta descripció:** Màxim 140 caràcters **en català** incloent la `frase_clau` (2 a 4 paraules en català).
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
-- **Frase clau SEO (`"frase_clau"`):** Ha de ser concreta i vinculada al protagonista, títol o lloc real (2 a 4 paraules, p. ex. nom de l'autor/a, títol del llibre, grup o espectacle + context). **PROHIBIT** fer servir genèrics buits com *"novetats literàries"*, *"actualitat cultural"* o *"notícies culturals"*.
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
   - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
 """
@@ -2133,7 +2189,7 @@ def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraul
         instruccio_extensio = (
             f"DESENVOLUPAMENT COMPLET OBLIGATORI: El material font conté abundant informació real ({paraules_font} paraules). "
             "Redacta un article periodístic complet d'entre **350 i 600 paraules** (repartides en 5 a 7 paràgrafs i 2 o 3 subtítols `<h2>`), "
-            "integrant TOTS els fets, dates exactes, horaris, repertoris o títols d'obres, autors, intèrprets, xifres econòmiques, fases d'actuació, precedents, terminis i declaracions literals que figuren a la font. "
+            "integrant TOTS els fets, dates exactes, horaris, repertoris o títols d'obres, autors, intèrprets, xifres econòmiques d'inversió o pressupost públic, fases d'actuació, precedents, terminis i declaracions literals que figuren a la font. "
             "PROHIBIT retallar ni resumir el repertori o els detalls concrets."
         )
     else:
@@ -2154,9 +2210,11 @@ LLISTA NEGRA DE CLIXÉS I FÓRMULES DE IA PROHIBIDES (NO LES ESCRIGUIS MAI):
 - PROHIBIT obrir amb frases tòpiques o poètiques buides com *"s'ha omplert de música i solidaritat"*, *"ha vibrat amb"*, *"un viatge sonor"*, *"una cita ineludible"*, *"una vetllada màgica"*. Entra DIRECTE al fet concret des de la primera paraula.
 - PROHIBIT usar crosses burocràtiques o de farciment com *"equipament cultural"*, *"del territori"*, *"espai de referència"*, *"per a la ciutadania"*, *"ha remarcat la importància"*, *"posa en valor"*, *"per la seva banda"*, *"catalitzadors socials"*, *"memòria col·lectiva"*, *"dinamització institucional"*.
 - PROHIBIT tancaments institucionals genèrics del tipus *"Tota la informació es pot consultar al web..."* o *"Per a més informació, visitau..."*. L'article acaba amb l'última dada periodística rellevant.
+- **PROHIBIT FITXES COMERCIALS I DETALLS DE CATÀLEG EDITORIAL:** En notícies de llibres, còmics o discos, **NO incloguis MAI** dades comercials o tècniques de catàleg com el nombre de pàgines, tipus d'enquadernació o format (*cartoné*, *rústica*, *tapa dura*, *tapa tova*, *sobrecoberta*, dimensions, *ISBN*, *dipòsit legal*, *EAN*, *PVP* o preu de venda al públic en euros). Centra't en la temàtica, l'argument, la trajectòria de l'autor/a, l'editorial, la col·lecció o el context cultural. (El preu sí que és vàlid per a entrades d'espectacles/concerts o per a imports de subvencions i inversions públiques).
+- **PROHIBIT REDUNDÀNCIES PER ENCAIXAR LA `frase_clau`:** No escriguis mai pleonasmes ni fórmules forçades com *"aquesta novetat de les novetats literàries"*, *"en el marc de les novetats literàries"* ni repeteixis la mateixa arrel lèxica seguida.
 
 REGLES ESTRICTES D'EXACTITUD, DETALL I CITES LITERALS (MOLT IMPORTANT):
-- **PROHIBIT RESUMIR REPERTORIS, DATES NI ROLS:** Si la font cita dates exactes (dia de la setmana, número i mes), hores, títols de peces o obres, compositors, directors, solistes, entitats beneficiàries, partides econòmiques o l'equip tècnic, **inclou-los TOTS amb precisió** (usa cometes baixes `«...»` per a títols de peces/cançons i cursiva `<em>...</em>` per a títols d'obres majors o lemes).
+- **PROHIBIT RESUMIR REPERTORIS, DATES NI ROLS:** Si la font cita dates exactes (dia de la setmana, número i mes), hores, títols de peces o obres, compositors, directors, solistes, entitats beneficiàries, partides econòmiques o l'equip tècnic, **inclou-los TOTS amb precisió** (usa cometes baixes `«...»` per a títols de peces/cançons i cursiva `<em>...</em>` per a títols d'obres majors o lemes; no incloguis mai dades comercials de catàleg com pàgines, enquadernació, ISBN o preu de venda de llibres).
 - **CITES TEXTUALS OBLIGATÒRIES:** Si el material original inclou declaracions d'autoritats, artistes o organitzadors, reprodueix-ne fragments breus **entrecomillats literalment** (`«...»`) en lloc de parafrasejar-los amb llenguatge institucional pla.
 - **ORDRE TEMÀTIC ESTRICTE:** Agrupa sempre el programa artístic, els intèrprets i l'equip tècnic/escènic dins els blocs artístics corresponents. Si hi ha presència o declaracions institucionals (batles, consellers, presidents), col·loca-les **SEMPRE en un últim subtítol `<h2>` independent** al final de la notícia, sense barrejar-hi dades de l'espectacle ni de l'equip tècnic.
 - **ZERO INVENCIONS I ZERO [SPAM]:** Utilitza EXCLUSIVAMENT dades reals de la font. Mai escriguis `[SPAM]`, `SPAM`, el nom del cap de premsa (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), `salseoapp.com` ni la data d'enviament de l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`).
@@ -2172,7 +2230,7 @@ ESTRUCTURA HTML NETA:
 - Retorna **ÚNICAMENT el codi HTML del cos de la notícia** (sense ```html, sense titular H1 inicial, sense <hr> i sense imatges ni peus de foto inserits).
 - **Subtítols (`<h2>`):** Divideix el text lògicament amb 2 o 3 subtítols `<h2>` descriptius i periodístics (NO utilitzis H3 ni H4). Si la notícia és curta (menys de 220 paraules), no posis cap subtítol `<h2>`.
 - **Llistes dins del cos:** Si la nota detalla diverses cites futures, actuacions previstes o exposicions d'una temporada, pots presentar-les amb una llista clara `<ul><li><strong>Títol / Data:</strong> descripció...</li></ul>`.
-- **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" de manera natural al primer paràgraf i un parell de vegades més al llarg del text.
+- **Paraula clau (`{frase_clau}`):** Integra "{frase_clau}" una vegada al primer paràgraf i, com a molt, una altra vegada a la resta de l'article **NOMÉS si encaixa de forma completament natural**. Si sona artificial o repetitiva, omet la segona aparició.
 - **Negretes (`<strong>`):** Aplica negretes exclusivament a entitats clau (persones, artistes, establiments, municipis o espais culturals i dates rellevants).
 - **Caixa de Dades Pràctiques (CRITERI ESTRICTE — NO ABUSAR-NE):**
   * Col·loca al final un bloc `<h2>Dades pràctiques</h2>` amb `<ul><li>...</li></ul>` **ÚNICAMENT** quan la notícia reculli un esdeveniment o programació amb **més d'un horari o sessió**, que s'allargui **més d'un dia**, o que inclogui **diversos actes o cites programades** (festivals, fires, cicles, exposicions de diversos dies, múltiples presentacions o diversos concerts).
@@ -2319,6 +2377,7 @@ def netejar_html(html, preservar_paragrafs=False):
         img_extra.decompose()
     if not preservar_paragrafs:
         _eliminar_paragrafs_farciment_institucional(soup)
+        _eliminar_frases_fitxa_editorial(soup)
     for a in soup.find_all("a", href=True):
         href_net = netejar_url_tracking(a["href"])
         if href_net.startswith(("http://", "https://")):
