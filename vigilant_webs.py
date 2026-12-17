@@ -283,6 +283,21 @@ def netejar_url(url):
         return url.strip()
 
 
+def _extreure_info_liferay(url):
+    """Extreu (instance_id, asset_id, group_id) d'una URL d'asset_publisher de Liferay."""
+    parsed = urlparse(url)
+    qs = parse_qs(parsed.query)
+    asset_id = (qs.get("p_r_p_assetEntryId") or [""])[0].strip()
+    if not asset_id.isdigit():
+        frag = (parsed.fragment or "").strip()
+        asset_id = frag if frag.isdigit() else ""
+    m_inst = re.search(r"/asset_publisher/([A-Za-z0-9]+)/content/", parsed.path)
+    instance_id = m_inst.group(1) if m_inst else ""
+    m_grp = re.search(r"/content/[^/?#]+/(\d+)(?:/|$)", parsed.path)
+    group_id = m_grp.group(1) if m_grp else ""
+    return instance_id, asset_id, group_id
+
+
 def _clau_dedup_url(url):
     """Evita processar dues vegades la mateixa notícia de Liferay amb paràmetres diferents."""
     try:
@@ -366,6 +381,7 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
     endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
     ultim_error = None
     for endpoint in endpoints:
+        timeouts_conn = 0
         for intent in range(3):
             try:
                 files_actual = None
@@ -390,9 +406,18 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
                     time.sleep(4)
                     continue
                 return r
+            except requests.exceptions.ConnectTimeout as e:
+                ultim_error = e
+                timeouts_conn += 1
+                if timeouts_conn < 2:
+                    time.sleep(4)
+                else:
+                    break
             except Exception as e:
                 ultim_error = e
                 time.sleep(3)
+        if timeouts_conn >= 2:
+            break  # Mateixa IP i port 443: index.php?rest_route= no evita el bloqueig
     if ultim_error:
         raise ultim_error
     return None
@@ -856,7 +881,6 @@ def descobrir_enllacos_nous(font_cfg, urls_vistos_set):
             except Exception:
                 pass
 
-        # Filtre addicional contra URLs ja processades sota un altre enllaç de Liferay
         enllacos_filtrats = [u for u in enllacos if _clau_dedup_url(u) not in claus_vistes_set]
         return font_cfg, enllacos_filtrats[:limit_links], thumbs_map, None
     except Exception as e:
@@ -892,26 +916,34 @@ def _localitzar_contenidor_article(soup, url):
     Aïlla estrictament el bloc de la notícia (evitant banners de portada, targetes promo o altres notícies).
     Retorna (tag, es_estricte, descripcio_debug).
     """
-    parsed = urlparse(url)
-    asset_id = (parse_qs(parsed.query).get("p_r_p_assetEntryId") or [""])[0].strip()
+    instance_id, asset_id, _ = _extreure_info_liferay(url)
     tokens_slug = _tokens_slug_url(url)
 
-    # 1) Cerca directa per p_r_p_assetEntryId (Liferay)
-    if asset_id.isdigit():
-        anchor = soup.find(id=asset_id) or soup.find(id=re.compile(rf"_{re.escape(asset_id)}$"))
+    # 1) Encapsular primer en el portlet exacte de Liferay (/asset_publisher/<instance_id>/content/)
+    arrel = soup
+    en_portlet = False
+    if instance_id:
+        portlet = soup.find(id=re.compile(rf"^(?:p_p_id_|portlet_).*INSTANCE_{re.escape(instance_id)}_?$"))
+        if portlet and len(portlet.get_text(strip=True)) > 100:
+            arrel = portlet
+            en_portlet = True
+
+    # 2) Cerca directa per p_r_p_assetEntryId dins del portlet
+    if asset_id:
+        anchor = arrel.find(id=asset_id) or arrel.find(id=re.compile(rf"_{re.escape(asset_id)}$"))
         if anchor:
             p_asset = anchor.find_parent(class_=re.compile(r"asset-full-content|journal-content-article|asset-content"))
             if p_asset and not _conte_multiples_noticies(p_asset):
-                return p_asset, True, f"asset_id:{asset_id} -> {p_asset.get('class')}"
+                return p_asset, True, f"asset_id:{asset_id} (portlet={en_portlet})"
             p_portlet = anchor.find_parent(class_=re.compile(r"portlet-body"))
             if p_portlet and len(p_portlet.select(".asset-full-content")) <= 1 and not _conte_multiples_noticies(p_portlet):
                 return p_portlet, True, f"asset_id_portlet:{asset_id}"
 
-    # 2) Cerca del titular que coincideix amb el slug de l'URL (clau per /inici/-/asset_publisher/...)
+    # 3) Cerca del titular que coincideix amb el slug de l'URL (clau per /inici/-/asset_publisher/...)
     if len(tokens_slug) >= 3:
         millor_titol = None
         millor_score = 0
-        for tag_t in soup.find_all(["h1", "h2", "h3", "h4", "span", "div"], class_=re.compile(r".*") if False else None):
+        for tag_t in arrel.find_all(["h1", "h2", "h3", "h4", "span", "div"]):
             if tag_t.name in ("div", "span"):
                 classes_t = " ".join(tag_t.get("class") or []).lower()
                 if not any(k in classes_t for k in ("title", "titol", "header", "heading")):
@@ -927,7 +959,7 @@ def _localitzar_contenidor_article(soup, url):
         if millor_titol:
             p_direct = millor_titol.find_parent(class_=re.compile(r"asset-full-content|journal-content-article|asset-content"))
             if p_direct and not _conte_multiples_noticies(p_direct):
-                return p_direct, True, f"slug_heading:{millor_titol.name} -> {p_direct.get('class')}"
+                return p_direct, True, f"slug_heading:{millor_titol.name} (portlet={en_portlet})"
 
             actual = millor_titol.parent
             millor_ancestor = None
@@ -937,35 +969,39 @@ def _localitzar_contenidor_article(soup, url):
                 if _conte_multiples_noticies(actual):
                     break
                 te_text = len(actual.get_text(" ", strip=True)) >= 180
-                te_img = bool(actual.find("img") or re.search(r"/documents/", str(actual)))
+                te_img = bool(
+                    actual.find("img")
+                    or re.search(r"background-image|/documents/|/o/adaptive-media/|/image/journal/", str(actual), re.I)
+                )
                 if te_text and te_img:
-                    return actual, True, f"slug_ancestor:{actual.name} class={actual.get('class')}"
+                    return actual, True, f"slug_ancestor:{actual.name} (portlet={en_portlet})"
                 if te_text and millor_ancestor is None:
                     millor_ancestor = actual
+                if en_portlet and actual is arrel:
+                    break
                 actual = actual.parent
             if millor_ancestor is not None:
                 return millor_ancestor, True, f"slug_ancestor_text:{millor_ancestor.name}"
 
-    # 3) Blocs Liferay generals prioritzant coincidència amb el slug
-    blocs_liferay = soup.select(".asset-full-content, .journal-content-article")
+    # 4) Blocs Liferay generals dins d'arrel prioritzant coincidència amb el slug
+    blocs_liferay = arrel.select(".asset-full-content, .journal-content-article")
     if blocs_liferay:
-        if tokens_slug:
-            scored = []
-            for b in blocs_liferay:
-                if _conte_multiples_noticies(b):
-                    continue
-                txt_b = _norm_ascii(b.get_text(" ", strip=True))
-                hits = sum(1 for tok in tokens_slug if tok in txt_b)
-                if len(txt_b) > 140:
-                    scored.append((hits, len(txt_b), b))
-            if scored:
-                scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-                return scored[0][2], True, f"liferay_match:hits={scored[0][0]} class={scored[0][2].get('class')}"
+        scored = []
         for b in blocs_liferay:
-            if not _conte_multiples_noticies(b) and len(b.get_text(strip=True)) > 140:
-                return b, True, f"liferay_first:{b.get('class')}"
+            if _conte_multiples_noticies(b):
+                continue
+            txt_b = _norm_ascii(b.get_text(" ", strip=True))
+            hits = sum(1 for tok in tokens_slug if tok in txt_b) if tokens_slug else 0
+            if len(txt_b) > 140:
+                scored.append((hits, len(txt_b), b))
+        if scored:
+            scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            return scored[0][2], True, f"liferay_match:hits={scored[0][0]} (portlet={en_portlet})"
 
-    # 4) Selectors estàndard de webs culturals / municipals
+    if en_portlet:
+        return arrel, (not _conte_multiples_noticies(arrel)), f"portlet_instance:{instance_id}"
+
+    # 5) Selectors estàndard de webs culturals / municipals
     for sel, estricte in (
         (".espectacle", True), (".ficha", True), (".show-detail", True),
         ("article", True), (".entry-content", True), (".node__content", True),
@@ -991,6 +1027,7 @@ def extreure_contingut_pagina(url, thumb_llistat=""):
         return text[:9000], []
 
     soup = BeautifulSoup(r.text, "html.parser")
+    _, _, group_id_url = _extreure_info_liferay(url)
 
     dates_meta = []
     for prop in ("article:published_time", "article:modified_time", "og:updated_time"):
@@ -1010,8 +1047,8 @@ def extreure_contingut_pagina(url, thumb_llistat=""):
             if not any(p in unquote(u_m).lower() for p in PARAULES_IMATGE_IGNORAR):
                 meta_imgs.append(u_m)
 
-    # Eliminam navegació, peu i soroll evident sense esborrar <script> abans d'inspeccionar l'article
-    for tag in soup(["nav", "footer", "aside", "form", "dialog"]):
+    # Eliminam navegació, peu i soroll evident sense esborrar <script>/<form> abans d'inspeccionar l'article
+    for tag in soup(["nav", "footer", "aside", "dialog"]):
         tag.decompose()
     for soroll in soup.select(
         ".navbar, .menu, .site-header, .site-footer, #footer, "
@@ -1022,7 +1059,7 @@ def extreure_contingut_pagina(url, thumb_llistat=""):
         soroll.decompose()
 
     contenidor, es_estricte, debug_cont = _localitzar_contenidor_article(soup, url)
-    print(f"    [CONTENIDOR] {debug_cont} | estricte={es_estricte}")
+    print(f"    [CONTENIDOR] {debug_cont} | estricte={es_estricte} | group_id={group_id_url or '-'}")
 
     raw_contenidor_html = str(contenidor)
 
@@ -1034,7 +1071,12 @@ def extreure_contingut_pagina(url, thumb_llistat=""):
         if not u_cand or u_cand in urls_en_cua:
             return
         urls_en_cua.add(u_cand)
-        cua_imatges.append((u_cand, prioritat, origen, ctx))
+        prio_final = prioritat
+        if group_id_url:
+            m_doc_grp = re.search(r"/documents/(\d+)/", u_cand)
+            if m_doc_grp and m_doc_grp.group(1) != group_id_url:
+                prio_final += 4
+        cua_imatges.append((u_cand, prio_final, origen, ctx))
 
     # 1) Carrusel dins del contenidor de la notícia
     for u, ctx in _recollir_urls_imatge_carrusel(contenidor, url):
@@ -1049,7 +1091,7 @@ def extreure_contingut_pagina(url, thumb_llistat=""):
         _afegir_cua(u, 2, "ARTICLE", ctx)
 
     # 4) URLs Liferay dins l'HTML del contenidor (incloent possibles <script> interns del carrusel)
-    for u, ctx in _recollir_urls_liferay_html_brut(raw_contenidor_html, url)[:14]:
+    for u, ctx in _recollir_urls_liferay_html_brut(raw_contenidor_html, url)[:16]:
         _afegir_cua(u, 3, "LIFERAY_RAW", ctx)
 
     # 5) Només si no hem aïllat un contenidor estricte i no tenim cap candidata, miram body
@@ -1060,6 +1102,8 @@ def extreure_contingut_pagina(url, thumb_llistat=""):
     # 6) Meta og:image / twitter:image com a darrer recurs
     for u_meta in meta_imgs:
         _afegir_cua(u_meta, 5, "META", "")
+
+    cua_imatges.sort(key=lambda x: x[1])
 
     imatges_valides = []
     hashes_vists = set()
@@ -1085,7 +1129,10 @@ def extreure_contingut_pagina(url, thumb_llistat=""):
             )
             if im_ok and im_ok["hash"] not in hashes_vists:
                 hashes_vists.add(im_ok["hash"])
-                print(f"    [IMG WEB:{origen}] Vàlida ({im_ok['orig_w']}x{im_ok['orig_h']} -> {im_ok['ample']}x{im_ok['alt']} px): {u_img[:180]}")
+                print(
+                    f"    [IMG WEB:{origen} p={prio}] Vàlida "
+                    f"({im_ok['orig_w']}x{im_ok['orig_h']} -> {im_ok['ample']}x{im_ok['alt']} px): {u_img[:180]}"
+                )
                 imatges_valides.append(im_ok)
         except Exception:
             pass
@@ -1095,8 +1142,8 @@ def extreure_contingut_pagina(url, thumb_llistat=""):
         reverse=True,
     )
 
-    # Ara sí, netejam script/style/noscript abans d'extreure el text
-    for tag_txt in contenidor.find_all(["script", "style", "noscript"]):
+    # Ara sí, netejam script/style/noscript/form abans d'extreure el text
+    for tag_txt in contenidor.find_all(["script", "style", "noscript", "form"]):
         tag_txt.decompose()
 
     pdfs_adjunts = []
@@ -1157,7 +1204,7 @@ def _triar_millor_imatge_amb_gemini(candidates, titol, text_context):
     )
     contents = [prompt_foto]
     for idx, im in enumerate(mostra):
-        desc = f"Imatge {idx} [origen={im.get('origen')}, {im.get('orig_w')}x{im.get('orig_h')} px]: {unquote(im.get('url') or '')[:140]}"
+        desc = f"Imatge {idx} [origen={im.get('origen')}, p={im.get('prioritat', 3)}, {im.get('orig_w')}x{im.get('orig_h')} px]: {unquote(im.get('url') or '')[:140]}"
         if im.get("context_imatge"):
             desc += f" | peu/alt: {im['context_imatge'][:100]}"
         contents.append(desc)
@@ -1181,7 +1228,7 @@ def _triar_millor_imatge_amb_gemini(candidates, titol, text_context):
                 triada = mostra[idx_triat]
                 print(
                     f"    [IMG SELECCIÓ IA] Model {model_v} tria índex {idx_triat}/{len(mostra)-1} "
-                    f"({triada.get('origen')}, {triada.get('ample')}x{triada.get('alt')} px): {triada.get('url', '')[:160]}"
+                    f"({triada.get('origen')}, p={triada.get('prioritat', '?')}, {triada.get('ample')}x{triada.get('alt')} px): {triada.get('url', '')[:160]}"
                 )
                 return triada
         print(f"    [IMG SELECCIÓ IA] Resposta no numèrica ('{resposta_txt}'), usant puntuació per context.")
