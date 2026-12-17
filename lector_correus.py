@@ -585,6 +585,17 @@ def _obtenir_carpetes_revisar(mail):
     return carpetes
 
 
+def _seleccionar_carpeta_imap(mail, carpeta_neta):
+    for nom_arg in (f'"{carpeta_neta}"', carpeta_neta):
+        try:
+            st_sel, _ = mail.select(nom_arg, readonly=True)
+            if st_sel == "OK":
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def decodificar_capcalera(valor):
     if not valor:
         return ""
@@ -2321,29 +2332,42 @@ def executar_lector():
 
     for carpeta in carpetes_revisar:
         carpeta_neta = carpeta.strip('"')
-        try:
-            st_sel, _ = mail.select(f'"{carpeta_neta}"')
-            if st_sel != "OK":
-                continue
-        except Exception:
+        if not _seleccionar_carpeta_imap(mail, carpeta_neta):
             continue
 
-        status, data = mail.search(None, f'(SINCE "{data_des_de}")')
+        try:
+            status, data = mail.uid("search", None, f'(SINCE "{data_des_de}")')
+        except Exception as e:
+            print(f"  Avís cercant correus a '{carpeta_neta}': {e}")
+            continue
+
         if status != "OK" or not data or not data[0]:
             continue
 
-        ids_correu = data[0].split()
+        uids_correu = [
+            u.decode("ascii", errors="ignore").strip()
+            for u in data[0].split()
+            if u.strip().isdigit()
+        ]
         if carpeta_neta == "INBOX":
-            print(f"Correus trobats a INBOX en els darrers {DIES_ENRERE_CORREUS} dies: {len(ids_correu)}")
+            print(f"Correus trobats a INBOX en els darrers {DIES_ENRERE_CORREUS} dies: {len(uids_correu)}")
 
-        for num in reversed(ids_correu):
-            _, header_data = mail.fetch(num, "(BODY.PEEK[HEADER])")
+        for uid in reversed(uids_correu):
+            try:
+                st_hdr, header_data = mail.uid("fetch", uid, "(BODY.PEEK[HEADER])")
+            except Exception as e:
+                print(f"  Avís llegint capçalera UID {uid} a '{carpeta_neta}': {e}")
+                continue
+
+            if st_hdr != "OK":
+                continue
+
             raw_hdr = _extreure_bytes_fetch(header_data)
             if not raw_hdr:
                 continue
 
             msg_hdr = email.message_from_bytes(raw_hdr)
-            msg_id = (msg_hdr.get("Message-ID") or f"uid-{carpeta_neta}-{num.decode()}").strip()
+            msg_id = (msg_hdr.get("Message-ID") or f"uid-{carpeta_neta}-{uid}").strip()
             if msg_id in vistos_cua:
                 continue
             vistos_cua.add(msg_id)
@@ -2356,15 +2380,15 @@ def executar_lector():
             if es_ed:
                 if f"PUBLISHED:{msg_id}" in set_ids:
                     continue
-                cua_editor.append((carpeta_neta, num, msg_id, assumpte_prev, True, False))
+                cua_editor.append((carpeta_neta, uid, msg_id, assumpte_prev, True, False))
             elif es_cron:
                 if f"PUBLISHED_CRONICA:{msg_id}" in set_ids:
                     continue
-                cua_editor.append((carpeta_neta, num, msg_id, assumpte_prev, False, True))
+                cua_editor.append((carpeta_neta, uid, msg_id, assumpte_prev, False, True))
             elif carpeta_neta == "INBOX":
                 if msg_id in set_ids:
                     continue
-                cua_normals.append((carpeta_neta, num, msg_id, assumpte_prev, False, False))
+                cua_normals.append((carpeta_neta, uid, msg_id, assumpte_prev, False, False))
 
     if cua_editor:
         print(f"Correus prioritaris (editor / cròniques) pendents: {len(cua_editor)}")
@@ -2373,18 +2397,30 @@ def executar_lector():
 
     comptador_nous = 0
     carpeta_actual = None
-    for carpeta_neta, num, msg_id, assumpte_prev, es_ed, es_cron in cua_final:
+    for carpeta_neta, uid, msg_id, assumpte_prev, es_ed, es_cron in cua_final:
         if carpeta_neta != carpeta_actual:
-            mail.select(f'"{carpeta_neta}"')
+            if not _seleccionar_carpeta_imap(mail, carpeta_neta):
+                print(f"  Avís: no s'ha pogut reobrir '{carpeta_neta}'. Saltant '{assumpte_prev}'.")
+                carpeta_actual = None
+                continue
             carpeta_actual = carpeta_neta
 
         etiqueta = f"[EDITOR PRIORITARI - {carpeta_neta}] " if es_ed else (f"[CRÒNICA - {carpeta_neta}] " if es_cron else "")
         print(f"\nAnalitzant nou correu {etiqueta}: {assumpte_prev}")
 
-        _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
+        try:
+            st_msg, msg_data = mail.uid("fetch", uid, "(BODY.PEEK[])")
+        except Exception as e:
+            print(f"  Avís: error descarregant correu '{assumpte_prev}' (UID {uid}): {e}")
+            continue
+
+        if st_msg != "OK":
+            print(f"  Avís: resposta IMAP '{st_msg}' descarregant '{assumpte_prev}' (UID {uid}).")
+            continue
+
         raw_msg = _extreure_bytes_fetch(msg_data)
         if not raw_msg:
-            print(f"  Avís: no s'han pogut obtenir els bytes del correu '{assumpte_prev}'.")
+            print(f"  Avís: no s'han pogut obtenir els bytes de '{assumpte_prev}' (UID {uid}, possiblement esborrat o mogut).")
             continue
 
         correu = parsejar_correu(raw_msg, forcar_editor=es_ed)
@@ -2417,7 +2453,10 @@ def executar_lector():
         except Exception as e:
             print(f"  Error processant correu '{assumpte_prev}': {e}")
 
-    mail.logout()
+    try:
+        mail.logout()
+    except Exception:
+        pass
     desar_registre_processats(ids_processats)
     print(f"\nRevisió completada. Correus nous processats en aquesta tanda: {comptador_nous}")
 
