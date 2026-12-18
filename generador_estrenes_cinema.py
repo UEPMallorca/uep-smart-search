@@ -22,7 +22,7 @@ MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lit
 # --- CONFIGURACIÓ DE PUBLICACIÓ ---
 CAT_CINEMA_ID = 176
 IMATGE_DESTACADA_ID = 74218
-ESTAT_PUBLICACIO = "publish"  # Canvia a "draft" en la primera prova si vols revisar els embeds
+ESTAT_PUBLICACIO = "publish"  # Canvia a "draft" si vols revisar els tràilers abans de publicar
 MAX_TRAILERS_PER_ARTICLE = 12
 # ----------------------------------
 
@@ -54,7 +54,7 @@ PATRO_DESCARTAR_TRAILER = re.compile(
     r"\b(?:"
     r"reactions?|reaccion(?:es)?|reaccio|reviews?|criticas?|explained|explicado|"
     r"explicacion|ending|final\s+explicado|resumen|parody|parodia|"
-    r"fan[\s\-]*made|concept\s+trailer|podcast|gameplay|soundtrack|ost|"
+    r"fan[\s\-]*made|concept\s+trailer|fake\s+trailer|podcast|gameplay|soundtrack|ost|"
     r"full\s+movie|pelicula\s+completa|making\s+of|behind\s+the\s+scenes|"
     r"interviews?|entrevistas?|featurettes?"
     r")\b",
@@ -65,6 +65,8 @@ PATRO_INDICADOR_TRAILER = re.compile(
     r"\b(?:trailers?|teasers?|avances?|avanc|previews?|spots?|promos?)\b",
     re.IGNORECASE,
 )
+
+PATRO_LATINO = re.compile(r"\b(?:latino(?:america|americano)?|latam)\b", re.IGNORECASE)
 
 STOPWORDS_TRAILER = {
     "the", "and", "for", "with", "from", "into", "that", "this", "your", "his", "her",
@@ -135,6 +137,32 @@ def generar_amb_fallback(client_genai, models, contents, config):
                 continue
             raise
     raise ultim_error or RuntimeError("Cap model Gemini disponible.")
+
+
+def comprovar_connexio_wp(timeout=(10, 15), intents=2):
+    ultim_error = None
+    for intent in range(intents):
+        try:
+            r = requests.get(
+                f"{WP_BASE_URL}/categories/{CAT_CINEMA_ID}",
+                headers={"User-Agent": BROWSER_HEADERS["User-Agent"]},
+                auth=WP_AUTH,
+                timeout=timeout,
+            )
+            print(f"Connexió amb WordPress verificada (HTTP {r.status_code}).")
+            return True
+        except requests.exceptions.ConnectTimeout as e:
+            ultim_error = e
+            if intent < intents - 1:
+                time.sleep(3)
+        except Exception as e:
+            print(f"Avís comprovació prèvia WP ({e}). Continuant igualment...")
+            return True
+    print(
+        f"Avís: uepmallorca.app:443 no respon des d'aquest runner ({ultim_error}). "
+        "Avortant abans de gastar quota de Gemini/YouTube."
+    )
+    return False
 
 
 def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=(12, 40)):
@@ -245,6 +273,8 @@ def obtenir_o_crear_etiquetes(llista_noms):
             r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=(12, 30))
             if r_create is not None and r_create.status_code in (200, 201):
                 ids.append(r_create.json()["id"])
+        except requests.exceptions.ConnectTimeout:
+            raise
         except Exception as e:
             print(f"  Avís gestionant etiqueta '{nom_net}': {e}")
     return list(dict.fromkeys(ids))
@@ -367,7 +397,9 @@ def puntuar_candidat_trailer(video, titol_peli, titol_original="", any_actual=20
     elif PATRO_INDICADOR_TRAILER.search(t_norm):
         punts += 20
 
-    if any(k in t_norm for k in ("espanol", "castellano", "vose", "subtitulado", "subtitulat", "catala", "catalan")):
+    if PATRO_LATINO.search(t_norm):
+        punts -= 25
+    elif any(k in t_norm for k in ("espanol", "castellano", "vose", "subtitulado", "subtitulat", "catala", "catalan")):
         punts += 15
 
     if any(k in t_norm for k in (
@@ -642,9 +674,10 @@ def cercar_trailers_per_pelicules(pelicules, any_actual):
             )
 
         if trailer:
+            canal_txt = trailer.get("canal") or "-"
             print(
                 f"  [TRAILER OK] {titol_peli} -> {trailer['plataforma'].upper()} | "
-                f"{trailer['url']} ('{trailer.get('titol', '')[:65]}')"
+                f"canal='{canal_txt}' | {trailer['url']} ('{trailer.get('titol', '')[:65]}')"
             )
             clau_es = _normalitzar_clau_titol(titol_peli)
             if clau_es:
@@ -852,6 +885,9 @@ def publicar_wordpress(article, data_divendres, mapa_trailers=None):
 
 
 if __name__ == "__main__":
+    if not comprovar_connexio_wp():
+        raise SystemExit(1)
+
     divendres_dt = obtenir_divendres_dt()
     data_divendres = divendres_dt.strftime("%d/%m/%Y")
     any_actual = divendres_dt.year
