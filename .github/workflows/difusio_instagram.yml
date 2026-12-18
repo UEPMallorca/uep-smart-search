@@ -1,0 +1,82 @@
+name: Difusió Instagram UEP! Mallorca (Teatre, Literatura i Música)
+
+on:
+  schedule:
+    - cron: '32 8,10,12,14,16,18,20 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Mode prova (genera preview JPG i caption sense publicar a Instagram)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: uep-repo-sync
+  cancel-in-progress: false
+
+jobs:
+  publicar-instagram:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descarregar repositori
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instal·lar dependències
+        run: pip install requests beautifulsoup4 pillow google-genai
+
+      - name: Registrar IP del runner i provar port 443
+        run: |
+          date -u +"UTC: %Y-%m-%d %H:%M:%S"
+          curl -s --max-time 10 https://ipinfo.io/json || true
+          echo ""
+          python - <<'PY'
+          import socket
+          try:
+              ip_wp = socket.gethostbyname("uepmallorca.app")
+              print(f"DNS  WP: OK ({ip_wp})")
+              with socket.create_connection(("uepmallorca.app", 443), timeout=6):
+                  print("OK   WP:443")
+          except Exception as e:
+              print(f"FAIL WP:443 -> {e}")
+          PY
+
+      - name: Publicar Teatre, Literatura i Música a Instagram
+        env:
+          WP_USER: ${{ secrets.WP_USER }}
+          WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_API_MODE: facebook
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+        run: python difusio_instagram.py
+
+      - name: Pujar previsualitzacions JPG (només en mode prova)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        uses: actions/upload-artifact@v4
+        with:
+          name: previews-instagram
+          path: preview_ig_*.jpg
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Desar registre d'Instagram
+        if: always() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        run: |
+          if [ -f instagram_publicats.json ]; then
+            git config user.name "UEP Bot"
+            git config user.email "hola@uepmallorca.app"
+            git add instagram_publicats.json
+            git commit -m "Actualitzar registre Instagram" || exit 0
+            git pull --rebase origin main
+            git push origin main
+          fi
