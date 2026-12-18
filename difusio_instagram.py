@@ -5,6 +5,7 @@ import json
 import time
 import html as html_lib
 import unicodedata
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timedelta, timezone
 import requests
 from bs4 import BeautifulSoup
@@ -15,6 +16,12 @@ from google.genai import types
 # --- CONFIGURACIÓ ---
 FITXER_REGISTRE = "instagram_publicats.json"
 CATEGORIES_PERMESES_SLUGS = ("teatre", "literatura", "musica")
+# IDs verificats al log de uepmallorca.app (estalvia 2 peticions a /categories en cada tanda)
+CATEGORIES_PERMESES_MAP = {
+    172: "literatura",
+    165: "musica",
+    167: "teatre",
+}
 # Prioritat si una mateixa notícia està marcada en més d'una de les 3 categories
 ORDRE_PRIORITAT_CATS = ("teatre", "literatura", "musica")
 
@@ -22,6 +29,7 @@ ORDRE_PRIORITAT_CATS = ("teatre", "literatura", "musica")
 DIES_ENRERE = 3
 MAX_POSTS_PER_TANDA = 2
 MAX_REGISTRE_IDS = 1500
+PAUSA_MIN_ENTRE_PETICIONS_WP = 2.5
 
 # Maquetació visual (1080x1350 = 4:5, proporció òptima del feed d'Instagram)
 AMPLADA_IG = 1080
@@ -37,6 +45,9 @@ DRY_RUN = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
+
+WP_SESSION = requests.Session()
+_ULTIMA_PETICIO_WP = 0.0
 
 IG_USER_ID = (os.environ.get("IG_USER_ID") or "").strip()
 IG_ACCESS_TOKEN = (os.environ.get("IG_ACCESS_TOKEN") or "").strip()
@@ -124,6 +135,53 @@ def _carregar_font(mida, bold=True):
         return ImageFont.load_default()
 
 
+def _respectar_pausa_wp():
+    global _ULTIMA_PETICIO_WP
+    if _ULTIMA_PETICIO_WP > 0:
+        transcorregut = time.monotonic() - _ULTIMA_PETICIO_WP
+        if transcorregut < PAUSA_MIN_ENTRE_PETICIONS_WP:
+            time.sleep(PAUSA_MIN_ENTRE_PETICIONS_WP - transcorregut)
+
+
+def _parsejar_retry_after(valor, per_defecte=20):
+    if not valor:
+        return per_defecte
+    txt = str(valor).strip()
+    if txt.isdigit():
+        return min(max(int(txt), 5), 60)
+    try:
+        dt = parsedate_to_datetime(txt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        segons = int((dt - datetime.now(timezone.utc)).total_seconds())
+        return min(max(segons, 5), 60)
+    except Exception:
+        return per_defecte
+
+
+def _resum_resposta_429(r):
+    parts = []
+    for hdr in (
+        "Server",
+        "Retry-After",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+        "CF-Ray",
+        "X-LiteSpeed-Cache",
+    ):
+        val = r.headers.get(hdr)
+        if val:
+            parts.append(f"{hdr}={val}")
+    cos_net = re.sub(
+        r"\s+",
+        " ",
+        BeautifulSoup(r.text or "", "html.parser").get_text(" ", strip=True),
+    )[:220]
+    info_hdr = ", ".join(parts) if parts else "sense capçaleres de límit"
+    return f"{info_hdr} | cos='{cos_net}'"
+
+
 def carregar_registre():
     if os.path.exists(FITXER_REGISTRE):
         try:
@@ -145,45 +203,25 @@ def desar_registre(registre_dict):
         json.dump(retallat, f, ensure_ascii=False, indent=2)
 
 
-def comprovar_connexio_wp(timeout=(10, 15), intents=2):
-    ultim_error = None
-    for intent in range(intents):
-        try:
-            r = requests.get(
-                f"{WP_BASE_URL}/categories",
-                params={"per_page": 1},
-                headers={"User-Agent": BROWSER_HEADERS["User-Agent"]},
-                auth=WP_AUTH,
-                timeout=timeout,
-            )
-            print(f"Connexió amb WordPress verificada (HTTP {r.status_code}).")
-            return True
-        except requests.exceptions.ConnectTimeout as e:
-            ultim_error = e
-            if intent < intents - 1:
-                time.sleep(3)
-        except Exception as e:
-            print(f"Avís comprovació prèvia WP ({e}). Continuant igualment...")
-            return True
-    print(f"Avís: uepmallorca.app:443 no respon des d'aquest runner ({ultim_error}). Avortant tanda.")
-    return False
-
-
 def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=(10, 40)):
+    global _ULTIMA_PETICIO_WP
     headers = {"User-Agent": BROWSER_HEADERS["User-Agent"]}
     endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
     ultim_error = None
+    max_intents_429 = 2
 
     for endpoint in endpoints:
         timeouts_conn = 0
+        tallar_endpoints = False
         for intent in range(3):
+            _respectar_pausa_wp()
             try:
                 files_actual = None
                 if files:
                     nom_f, bytes_f, mime_f = files
                     files_actual = {"file": (nom_f, io.BytesIO(bytes_f), mime_f)}
 
-                r = requests.request(
+                r = WP_SESSION.request(
                     method=metode,
                     url=endpoint,
                     headers=headers,
@@ -195,15 +233,21 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
                     timeout=timeout,
                 )
                 if r.status_code == 429:
-                    espera = min(max(int(r.headers.get("Retry-After", 12 * (intent + 1))), 8), 40)
-                    print(f"  Avís límit temporal WP (429) a {ruta}. Esperant {espera}s...")
+                    print(f"  [429 DIAG] {ruta} -> {_resum_resposta_429(r)}")
                     ultim_error = RuntimeError(f"HTTP 429 a {endpoint}")
-                    time.sleep(espera)
-                    continue
+                    tallar_endpoints = True  # Mateix servidor/límit: index.php?rest_route= no evita el 429
+                    if intent < max_intents_429 - 1:
+                        espera = _parsejar_retry_after(r.headers.get("Retry-After"), per_defecte=20)
+                        print(f"  Avís límit temporal WP (429) a {ruta}. Esperant {espera}s (intent {intent + 1}/{max_intents_429})...")
+                        time.sleep(espera)
+                        continue
+                    break
                 if r.status_code >= 500:
                     ultim_error = RuntimeError(f"HTTP {r.status_code} a {endpoint}")
-                    time.sleep(4 * (intent + 1))
-                    continue
+                    if intent < 2:
+                        time.sleep(4 * (intent + 1))
+                        continue
+                    break
                 return r
             except requests.exceptions.ConnectTimeout as e:
                 ultim_error = e
@@ -211,11 +255,15 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
                 if timeouts_conn < 2:
                     time.sleep(4)
                 else:
+                    tallar_endpoints = True
                     break
             except Exception as e:
                 ultim_error = e
-                time.sleep(4 * (intent + 1))
-        if timeouts_conn >= 2:
+                if intent < 2:
+                    time.sleep(4 * (intent + 1))
+            finally:
+                _ULTIMA_PETICIO_WP = time.monotonic()
+        if tallar_endpoints:
             break
     if ultim_error:
         raise ultim_error
@@ -224,6 +272,12 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
 
 def resoldre_categories_permeses():
     """Retorna {cat_id_int: clau_normalitzada ('teatre'|'literatura'|'musica')}."""
+    if not CATEGORIES_PERMESES_IDS_ENV and CATEGORIES_PERMESES_MAP:
+        mapa = dict(CATEGORIES_PERMESES_MAP)
+        resum = ", ".join(f"{cid}->{clau}" for cid, clau in mapa.items())
+        print(f"Categories actives per a Instagram (configuració fixa): {resum}")
+        return mapa
+
     r = peticio_wp("GET", "/categories", params={"per_page": 100}, timeout=(10, 30))
     if r is None or r.status_code != 200:
         raise RuntimeError(f"No s'han pogut obtenir les categories de WordPress (HTTP {r.status_code if r else 'sense resposta'}).")
@@ -249,14 +303,12 @@ def resoldre_categories_permeses():
                 trobades_claus.add(clau)
         return mapa
 
-    # 1) Coincidència exacta per slug
     for c in totes:
         slug_norm = _norm_ascii(c.get("slug", ""))
         if slug_norm in CATEGORIES_PERMESES_SLUGS:
             mapa[int(c["id"])] = slug_norm
             trobades_claus.add(slug_norm)
 
-    # 2) Respatller per nom normalitzat si algun slug fos diferent
     for c in totes:
         cid = int(c["id"])
         if cid in mapa:
@@ -281,7 +333,7 @@ def resoldre_categories_permeses():
 
 
 def obtenir_posts_candidats(mapa_categories):
-    """Obté posts recents publicats exclusivament en Teatre, Literatura o Música."""
+    """Obté posts recents publicats exclusivament en Teatre, Literatura o Música (sense _embed per alleugerir la crida)."""
     cat_ids_str = ",".join(str(cid) for cid in mapa_categories.keys())
     des_de_iso = (datetime.now(timezone.utc) - timedelta(days=DIES_ENRERE)).strftime("%Y-%m-%dT%H:%M:%S")
 
@@ -292,10 +344,10 @@ def obtenir_posts_candidats(mapa_categories):
             "status": "publish",
             "categories": cat_ids_str,
             "after": des_de_iso,
-            "per_page": 25,
+            "per_page": 12,
             "orderby": "date",
             "order": "desc",
-            "_embed": 1,
+            "_fields": "id,date,title,excerpt,content,categories,featured_media",
         },
         timeout=(10, 40),
     )
@@ -328,8 +380,7 @@ def obtenir_url_imatge_destacada(post):
         if src:
             return src
 
-    # Respatller directe a /media/<id> si _embed no la retorna
-    r = peticio_wp("GET", f"/media/{media_id}", timeout=(10, 25))
+    r = peticio_wp("GET", f"/media/{media_id}", params={"_fields": "id,source_url"}, timeout=(10, 25))
     if r is not None and r.status_code == 200:
         return (r.json().get("source_url") or "").strip()
     return ""
@@ -354,7 +405,6 @@ def _embolic_linies_text(draw, text, font, amplada_max, max_linies=3):
     if actual:
         linies.append(actual)
 
-    # Si han sobrat paraules, trunca la darrera línia amb punts suspensius
     usades = sum(len(l.split()) for l in linies)
     if usades < len(paraules) and linies:
         darrera = linies[-1].rstrip(".,;: ")
@@ -371,12 +421,19 @@ def _embolic_linies_text(draw, text, font, amplada_max, max_linies=3):
 
 def adaptar_imatge_instagram(url_imatge, titol, categoria_clau):
     """Descarrega la imatge (encara que sigui WebP/PNG) i genera un JPEG RGB 1080x1350 (< 7,5 MB)."""
-    r = requests.get(
-        url_imatge,
-        headers={"User-Agent": BROWSER_HEADERS["User-Agent"], "Accept": "image/*,*/*;q=0.8"},
-        timeout=25,
-    )
-    r.raise_for_status()
+    global _ULTIMA_PETICIO_WP
+    _respectar_pausa_wp()
+    try:
+        r = WP_SESSION.get(
+            url_imatge,
+            headers={"User-Agent": BROWSER_HEADERS["User-Agent"], "Accept": "image/*,*/*;q=0.8"},
+            timeout=25,
+        )
+        if r.status_code == 429:
+            print(f"  [429 DIAG] {url_imatge} -> {_resum_resposta_429(r)}")
+        r.raise_for_status()
+    finally:
+        _ULTIMA_PETICIO_WP = time.monotonic()
 
     img = Image.open(io.BytesIO(r.content))
     img = ImageOps.exif_transpose(img)
@@ -577,10 +634,14 @@ def esborrar_media_temporal_wp(media_id):
 
 def comprovar_url_jpeg_publica(url):
     """Comprova que una petició neutra (com la de Meta, sense Accept: image/webp) rebi image/jpeg."""
+    global _ULTIMA_PETICIO_WP
     headers = {"User-Agent": "curl/8.0.1", "Accept": "*/*"}
+    _respectar_pausa_wp()
     try:
         r = requests.head(url, headers=headers, allow_redirects=True, timeout=12)
         if r.status_code in (403, 405, 501):
+            _ULTIMA_PETICIO_WP = time.monotonic()
+            _respectar_pausa_wp()
             with requests.get(url, headers=headers, allow_redirects=True, stream=True, timeout=12) as r_get:
                 status = r_get.status_code
                 ctype = (r_get.headers.get("Content-Type") or "").lower()
@@ -598,6 +659,8 @@ def comprovar_url_jpeg_publica(url):
     except Exception as e:
         print(f"  [IMG CHECK] Avís comprovant URL pública ({e}). Intentant publicar igualment...")
         return True
+    finally:
+        _ULTIMA_PETICIO_WP = time.monotonic()
 
 
 def _formatejar_error_meta(r):
@@ -688,9 +751,6 @@ def executar_difusio_instagram():
         raise RuntimeError("Falten IG_USER_ID i/o IG_ACCESS_TOKEN (necessaris quan DRY_RUN=false).")
 
     print(f"Iniciant difusió Instagram (mode={IG_API_MODE}, endpoint={IG_API_BASE}, dry_run={DRY_RUN})...")
-
-    if not comprovar_connexio_wp():
-        raise SystemExit(1)
 
     registre = carregar_registre()
     mapa_cats = resoldre_categories_permeses()
@@ -786,7 +846,7 @@ def executar_difusio_instagram():
         except Exception as e:
             print(f"  Error publicant ID {pid} a Instagram: {e}")
             error_fatal = True
-            if "code=190" in str(e):
+            if "code=190" in str(e) or "HTTP 429" in str(e):
                 break
         finally:
             if media_tmp_id:
