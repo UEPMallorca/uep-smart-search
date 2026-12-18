@@ -4,6 +4,7 @@ import io
 import json
 import time
 import shutil
+import socket
 import subprocess
 import tempfile
 import html as html_lib
@@ -92,6 +93,8 @@ MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lit
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
 WP_ALT_BASE_URL = "https://uepmallorca.app/index.php?rest_route=/wp/v2"
 WP_AUTH = (os.environ["WP_USER"], os.environ["WP_APP_PASSWORD"])
+
+_ESTAT_WP = {"connect_timeout": False}
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
@@ -309,6 +312,20 @@ SOROLL_OLE2_DOC = (
     "CompObj", "MsoDataStore", "Microsoft Word", "Normal.dot", "Times New Roman",
     "Calibri", "Word.Document", "HYPERLINK", "MERGEFORMAT", "PAGEREF", "bjbj"
 )
+
+
+def _ips_host(host, port=None):
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        return {item[4][0] for item in infos if item and item[4]}
+    except Exception:
+        return set()
+
+
+def _mateixa_ip_que_wp(host_imap):
+    ips_wp = _ips_host("uepmallorca.app", 443)
+    ips_imap = _ips_host(host_imap, 993)
+    return bool(ips_wp and ips_imap and (ips_wp & ips_imap))
 
 
 def _extreure_bytes_fetch(fetch_data):
@@ -569,7 +586,7 @@ def _peticio_http_externa(url, extra_headers=None, timeout=22):
         return requests.get(url, headers=headers, timeout=timeout, allow_redirects=True, verify=False)
 
 
-def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=(12, 40)):
+def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=None, timeout=(10, 40)):
     headers = {"User-Agent": BROWSER_HEADERS["User-Agent"]}
     endpoints = [f"{WP_BASE_URL}{ruta}", f"{WP_ALT_BASE_URL}{ruta}"]
     ultim_error = None
@@ -594,6 +611,7 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
                     auth=WP_AUTH,
                     timeout=timeout,
                 )
+                _ESTAT_WP["connect_timeout"] = False
                 if r.status_code == 429:
                     espera = min(max(int(r.headers.get("Retry-After", 12 * (intent + 1))), 8), 40)
                     print(f"  Avís límit temporal WP (429) a {ruta}. Esperant {espera}s...")
@@ -609,8 +627,9 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
                 ultim_error = e
                 timeouts_conn += 1
                 if timeouts_conn < 2:
-                    time.sleep(5)
+                    time.sleep(4)
                 else:
+                    _ESTAT_WP["connect_timeout"] = True
                     break
             except Exception as e:
                 ultim_error = e
@@ -622,27 +641,33 @@ def peticio_wp(metode, ruta, params=None, json_data=None, files=None, data_form=
     return None
 
 
-def connectar_imap_segur():
+def connectar_imap_segur(wp_timeout_conn=False):
+    mateixa_ip = wp_timeout_conn and _mateixa_ip_que_wp(IMAP_HOST)
+    max_intents = 1 if mateixa_ip else 2
+    timeout_sock = 10 if mateixa_ip else 15
     ultim_error = None
-    for intent in range(4):
+
+    for intent in range(max_intents):
         try:
-            mail = imaplib.IMAP4_SSL(IMAP_HOST, 993, timeout=30)
+            mail = imaplib.IMAP4_SSL(IMAP_HOST, 993, timeout=timeout_sock)
             mail.login(IMAP_USER, IMAP_PASSWORD)
             return mail
         except Exception as e:
             ultim_error = e
-            espera = 10 * (intent + 1)
-            print(f"  Avís connexió IMAP SSL 993 ({intent + 1}/4): {e}. Reintentant en {espera}s...")
-            time.sleep(espera)
+            print(f"  Avís connexió IMAP SSL 993 ({intent + 1}/{max_intents}): {e}")
+            if intent < max_intents - 1:
+                time.sleep(5)
 
-    try:
-        print("  Provant connexió alternativa IMAP STARTTLS (port 143)...")
-        mail = imaplib.IMAP4(IMAP_HOST, 143, timeout=30)
-        mail.starttls()
-        mail.login(IMAP_USER, IMAP_PASSWORD)
-        return mail
-    except Exception as e:
-        print(f"  Avís connexió IMAP STARTTLS 143: {e}")
+    # Si 443 i 993 comparteixen IP i ja han esgotat el temps, 143 habitualment també cau
+    if not mateixa_ip:
+        try:
+            print("  Provant connexió alternativa IMAP STARTTLS (port 143)...")
+            mail = imaplib.IMAP4(IMAP_HOST, 143, timeout=12)
+            mail.starttls()
+            mail.login(IMAP_USER, IMAP_PASSWORD)
+            return mail
+        except Exception as e:
+            print(f"  Avís connexió IMAP STARTTLS 143: {e}")
 
     raise ultim_error or RuntimeError("No s'ha pogut establir connexió amb el servidor IMAP.")
 
@@ -727,9 +752,10 @@ def desar_registre_processats(llista_ids):
 
 def obtenir_entrades_recents_wp():
     entrades = []
+    _ESTAT_WP["connect_timeout"] = False
     try:
         for estat in ("publish", "draft"):
-            r = peticio_wp("GET", "/posts", params={"per_page": 45, "status": estat}, timeout=(12, 40))
+            r = peticio_wp("GET", "/posts", params={"per_page": 45, "status": estat}, timeout=(10, 40))
             if r is not None and r.status_code == 200:
                 for p in r.json():
                     data_pub = (p.get("date") or "")[:10]
@@ -740,6 +766,9 @@ def obtenir_entrades_recents_wp():
                     if t:
                         prefix_data = f"[{data_pub}] " if data_pub else ""
                         entrades.append(f"{prefix_data}{t} — {exc[:200]}")
+    except requests.exceptions.ConnectTimeout as e:
+        _ESTAT_WP["connect_timeout"] = True
+        print(f"Avís obtenint entrades recents de WP (tall ràpid per ConnectTimeout): {e}")
     except Exception as e:
         print(f"Avís obtenint entrades recents de WP (continuant igualment): {e}")
     return entrades
@@ -754,11 +783,13 @@ def obtenir_id_usuari_wp(autor_cfg):
 
     usuaris_trobats = []
     try:
-        r = peticio_wp("GET", "/users", params={"per_page": 100, "context": "edit"}, timeout=(12, 30))
+        r = peticio_wp("GET", "/users", params={"per_page": 100, "context": "edit"}, timeout=(10, 30))
         if r is None or r.status_code != 200:
-            r = peticio_wp("GET", "/users", params={"per_page": 100}, timeout=(12, 30))
+            r = peticio_wp("GET", "/users", params={"per_page": 100}, timeout=(10, 30))
         if r is not None and r.status_code == 200:
             usuaris_trobats = r.json()
+    except requests.exceptions.ConnectTimeout:
+        raise
     except Exception as e:
         print(f"  Avís consultant usuaris de WordPress: {e}")
 
@@ -853,15 +884,14 @@ def _resoldre_url_youtube_tracking(href):
         if m:
             return m.group(1)
         if r.status_code in (400, 403, 405, 501):
-            r_get = requests.get(
+            with requests.get(
                 href,
                 headers={"User-Agent": BROWSER_HEADERS["User-Agent"]},
                 allow_redirects=True,
                 stream=True,
                 timeout=6,
-            )
-            url_final = r_get.url or ""
-            r_get.close()
+            ) as r_get:
+                url_final = r_get.url or ""
             m2 = PATRO_YOUTUBE_ID.search(url_final)
             if m2:
                 return m2.group(1)
@@ -2538,7 +2568,7 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt):
         "/media",
         files=(nom_fitxer, imatge_dict["bytes"], imatge_dict["mime"]),
         data_form={"title": titol_alt, "alt_text": titol_alt},
-        timeout=(12, 45),
+        timeout=(10, 45),
     )
     if r is not None and r.status_code in (200, 201):
         dades_media = r.json()
@@ -2554,9 +2584,11 @@ def pujar_imatge_wordpress(imatge_dict, titol_alt):
 def obtenir_id_categoria_wp(slug):
     for candidat in (slug, "cultura", "altres"):
         try:
-            r = peticio_wp("GET", "/categories", params={"slug": candidat}, timeout=(12, 30))
+            r = peticio_wp("GET", "/categories", params={"slug": candidat}, timeout=(10, 30))
             if r is not None and r.status_code == 200 and r.json():
                 return [r.json()[0]["id"]]
+        except requests.exceptions.ConnectTimeout:
+            raise
         except Exception:
             pass
     return []
@@ -2568,15 +2600,20 @@ def obtenir_o_crear_etiquetes(llista_noms):
         nom_net = normalitzar_toponim_palma(nom.strip())
         if not nom_net:
             continue
-        r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=(12, 30))
-        if r is not None and r.status_code == 200:
-            coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
-            if coincidencies:
-                ids.append(coincidencies[0]["id"])
-                continue
-        r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=(12, 30))
-        if r_create is not None and r_create.status_code in (200, 201):
-            ids.append(r_create.json()["id"])
+        try:
+            r = peticio_wp("GET", "/tags", params={"search": nom_net}, timeout=(10, 30))
+            if r is not None and r.status_code == 200:
+                coincidencies = [t for t in r.json() if t["name"].lower() == nom_net.lower()]
+                if coincidencies:
+                    ids.append(coincidencies[0]["id"])
+                    continue
+            r_create = peticio_wp("POST", "/tags", json_data={"name": nom_net}, timeout=(10, 30))
+            if r_create is not None and r_create.status_code in (200, 201):
+                ids.append(r_create.json()["id"])
+        except requests.exceptions.ConnectTimeout:
+            raise
+        except Exception as e:
+            print(f"  Avís gestionant etiqueta '{nom_net}': {e}")
     return ids
 
 
@@ -2610,7 +2647,9 @@ def vincular_imatge_a_post(post_id, media_id):
         return False
     media_int = int(media_id)
     try:
-        peticio_wp("POST", f"/media/{media_int}", json_data={"post": int(post_id)}, timeout=(12, 30))
+        peticio_wp("POST", f"/media/{media_int}", json_data={"post": int(post_id)}, timeout=(10, 30))
+    except requests.exceptions.ConnectTimeout:
+        raise
     except Exception:
         pass
 
@@ -2622,7 +2661,7 @@ def vincular_imatge_a_post(post_id, media_id):
             "featured_media": media_int,
             "meta": {"_thumbnail_id": str(media_int)},
         },
-        timeout=(12, 40),
+        timeout=(10, 40),
     )
     if r is not None and r.status_code == 200 and r.json().get("featured_media") == media_int:
         return True
@@ -2712,7 +2751,7 @@ def crear_entrada_wordpress(article, imatges_correu):
     if media_id_principal:
         payload["featured_media"] = int(media_id_principal)
 
-    resp = peticio_wp("POST", "/posts", json_data=payload, timeout=(12, 45))
+    resp = peticio_wp("POST", "/posts", json_data=payload, timeout=(10, 45))
     resp.raise_for_status()
     dades = resp.json()
     post_id = dades.get("id")
@@ -2724,7 +2763,7 @@ def crear_entrada_wordpress(article, imatges_correu):
             print(f"  -> Vinculació portada post {post_id} (ID {media_id_principal}): {'OK' if ok else 'Revisar'}")
         else:
             try:
-                peticio_wp("POST", f"/media/{int(media_id_principal)}", json_data={"post": int(post_id)}, timeout=(12, 30))
+                peticio_wp("POST", f"/media/{int(media_id_principal)}", json_data={"post": int(post_id)}, timeout=(10, 30))
             except Exception:
                 pass
 
@@ -2738,7 +2777,7 @@ def crear_entrada_wordpress(article, imatges_correu):
             update_pub["author"] = int(wp_author_id)
         if media_id_principal:
             update_pub["featured_media"] = int(media_id_principal)
-        r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=(12, 45))
+        r_pub = peticio_wp("POST", f"/posts/{int(post_id)}", json_data=update_pub, timeout=(10, 45))
         if r_pub is not None and r_pub.status_code == 200:
             dades = r_pub.json()
             featured_actual = dades.get("featured_media") or featured_actual
@@ -2762,7 +2801,7 @@ def executar_lector():
     data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
     print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de} (ignorar_registre={IGNORAR_REGISTRE})...")
 
-    mail = connectar_imap_segur()
+    mail = connectar_imap_segur(wp_timeout_conn=_ESTAT_WP["connect_timeout"])
     carpetes_revisar = _obtenir_carpetes_revisar(mail)
 
     cua_editor = []
@@ -2836,6 +2875,7 @@ def executar_lector():
 
     comptador_nous = 0
     carpeta_actual = None
+    tall_connexio_wp = False
     for carpeta_neta, uid, msg_id, assumpte_prev, es_ed, es_cron in cua_final:
         if carpeta_neta != carpeta_actual:
             if not _seleccionar_carpeta_imap(mail, carpeta_neta):
@@ -2889,6 +2929,10 @@ def executar_lector():
             set_ids.add(msg_id)
             comptador_nous += 1
             time.sleep(2)
+        except requests.exceptions.ConnectTimeout as e:
+            print(f"  Tall ràpid: uepmallorca.app:443 ha deixat de respondre processant '{assumpte_prev}' ({e}). S'interromp la tanda.")
+            tall_connexio_wp = True
+            break
         except Exception as e:
             print(f"  Error processant correu '{assumpte_prev}': {e}")
 
@@ -2898,6 +2942,8 @@ def executar_lector():
         pass
     desar_registre_processats(ids_processats)
     print(f"\nRevisió completada. Correus nous processats en aquesta tanda: {comptador_nous}")
+    if tall_connexio_wp:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
