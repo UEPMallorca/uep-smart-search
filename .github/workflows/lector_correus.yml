@@ -16,6 +16,7 @@ concurrency:
 jobs:
   llegir-correus:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Descarregar repositori
         uses: actions/checkout@v4
@@ -27,6 +28,48 @@ jobs:
 
       - name: Instal·lar dependències
         run: pip install requests beautifulsoup4 pillow google-genai pypdf python-docx
+
+      - name: Registrar IP del runner i provar ports
+        env:
+          IMAP_HOST: ${{ secrets.IMAP_HOST }}
+        run: |
+          date -u +"UTC: %Y-%m-%d %H:%M:%S"
+          curl -s --max-time 10 https://ipinfo.io/json || true
+          echo ""
+          echo "--- DNS i prova TCP ---"
+          python - <<'PY'
+          import os, socket
+
+          imap_host = os.environ.get("IMAP_HOST", "").strip()
+          ip_wp = None
+          ip_imap = None
+
+          try:
+              ip_wp = socket.gethostbyname("uepmallorca.app")
+              print(f"DNS  WP: OK ({ip_wp})")
+          except Exception as e:
+              print(f"DNS  WP: FAIL -> {e}")
+
+          if imap_host:
+              try:
+                  ip_imap = socket.gethostbyname(imap_host)
+                  mateixa = "SÍ" if (ip_wp and ip_imap == ip_wp) else "NO"
+                  print(f"DNS  IMAP: OK (mateixa IP que WP: {mateixa})")
+              except Exception as e:
+                  print(f"DNS  IMAP: FAIL -> {e}")
+
+          objectius = [("WP", "uepmallorca.app", 443)]
+          if imap_host:
+              objectius.append(("IMAP", imap_host, 993))
+              objectius.append(("IMAP", imap_host, 143))
+
+          for etiqueta, host, port in objectius:
+              try:
+                  with socket.create_connection((host, port), timeout=6):
+                      print(f"OK   {etiqueta}:{port}")
+              except Exception as e:
+                  print(f"FAIL {etiqueta}:{port} -> {e}")
+          PY
 
       - name: Processar correus i publicar a WordPress
         env:
