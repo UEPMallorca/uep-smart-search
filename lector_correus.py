@@ -87,7 +87,7 @@ AUTORS_CRONIQUES = [
 ]
 # --------------------
 
-MODELS_CLASSIFICACIO = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+MODELS_CLASSIFICACIO = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"]
 MODELS_REDACCIO = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
 
 WP_BASE_URL = "https://uepmallorca.app/wp-json/wp/v2"
@@ -201,6 +201,7 @@ DOMINIS_ENLLAC_IGNORAR = (
     "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com",
     "images.acblnk.com", "viewstripo.email", "stripo.email",
     "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com",
+    "eadministracio.cat",
     "salseoapp.com", "uepmallorca.app",
     "we.tl", "wetransfer.com", "gofile.me", "gofile.io",
     "drive.google.com", "docs.google.com", "dropbox.com", "1drv.ms",
@@ -305,6 +306,11 @@ PATRO_AVIS_LEGAL_CORREU = re.compile(
     r"exclusivament(?:e)?\s+a(?:l\s+seu|\s+su)\s+destinatari|"
     r"av[ií]s\s+legal|aviso\s+legal"
     r")\b",
+    re.IGNORECASE,
+)
+
+PATRO_DRUPAL_STYLE_IMG = re.compile(
+    r"^(https?://[^/]+/sites/[^/]+/files/)styles/[^/]+/public/([^?#]+)",
     re.IGNORECASE,
 )
 
@@ -635,7 +641,8 @@ def generar_amb_fallback(models, contents, config):
             return resp, model_name
         except Exception as e:
             err_str = str(e)
-            if "thinking" in err_str.lower() and getattr(config, "thinking_config", None) is not None:
+            es_400 = ("400" in err_str or "INVALID_ARGUMENT" in err_str)
+            if ("thinking" in err_str.lower() or es_400) and getattr(config, "thinking_config", None) is not None:
                 try:
                     config_sense_thinking = config.model_copy(update={"thinking_config": None})
                     resp = client.models.generate_content(
@@ -647,8 +654,8 @@ def generar_amb_fallback(models, contents, config):
                 except Exception as e2:
                     err_str = str(e2)
                     e = e2
-            if any(cod in err_str for cod in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")):
-                print(f"  Avís: model {model_name} no disponible o sense quota, provant següent...")
+            if any(cod in err_str for cod in ("400", "INVALID_ARGUMENT", "404", "NOT_FOUND", "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")):
+                print(f"  Avís: model {model_name} ha fallat ({err_str[:120]}), provant següent...")
                 ultim_error = e
                 continue
             raise
@@ -1101,7 +1108,6 @@ def obtenir_miniatura_youtube(videos_youtube):
                 r = _peticio_http_externa(u, timeout=12)
                 if r.status_code != 200:
                     continue
-                # Nom 'video-{vid}.jpg' per evitar coincidir amb 'youtube' a PARAULES_IMATGE_IGNORAR
                 im = validar_imatge(r.content, f"video-{vid}.jpg", mode_lectura=False)
                 if im:
                     print(f"  [IMG YOUTUBE] Miniatura de suport obtinguda per a {vid} ({im['ample']}x{im['alt']} px)")
@@ -1282,7 +1288,6 @@ def _descarregar_imatges_fotos_externes(enllacos_fotos, max_imgs=4):
         low = url_actual.lower()
         ctype_resolt = ""
 
-        # Resolem redireccions només si el correu avisa de descàrrega de fotos i no és un domini ja reconegut
         if (
             te_avis_fotos
             and resolucions < 2
@@ -1550,55 +1555,68 @@ def _triar_millor_imatge_amb_gemini(candidates, assumpte, text_referencia):
         "- Un logotip corporatiu/institucional aïllat, segell, escut, bandera, banner de peu de correu, codi QR o captura de pantalla de text.\n"
         "- Una foto que no correspongui a l'esdeveniment o producte cultural descrit.\n\n"
         "Accepta ÚNICAMENT fotografies editorials reals, cartells culturals, portades de llibres/discos o imatges promocionals sense dades personals de la firma del remitent.\n"
-        "Si CAP imatge és vàlida i lliure de firmes/dades personals, retorna `index_escollit: -1`.\n"
-        "Si n'hi ha una o més de vàlides, retorna l'índex (0, 1, 2...) de la millor a `index_escollit`."
+        "Retorna NOMÉS un objecte JSON amb aquestes tres claus exactes:\n"
+        '{"index_escollit": <enter 0..N-1 o -1 si cap és vàlida>, "motiu": "<breu explicació>", "imatges_rebutjades_firma_o_dades": [<llista d\'índexs rebutjats>]}'
     )
 
-    contents = [prompt_foto]
+    parts = [types.Part.from_text(text=prompt_foto)]
     for idx, im in enumerate(mostra):
         origen = im.get("origen_web") or "correu"
         desc = f"Imatge {idx} [origen={origen}, p={im.get('prioritat_web', 1)}]: {unquote(im.get('nom_ref') or 'foto')[:140]}"
         if im.get("context_imatge"):
             desc += f" | peu/alt: {im['context_imatge'][:100]}"
-        contents.append(desc)
-        contents.append(types.Part.from_bytes(data=im["bytes"], mime_type=im["mime"]))
+        parts.append(types.Part.from_text(text=desc))
+        parts.append(types.Part.from_bytes(data=im["bytes"], mime_type=im["mime"]))
 
-    try:
-        resp, model_v = generar_amb_fallback(
-            MODELS_CLASSIFICACIO,
-            contents,
-            types.GenerateContentConfig(
-                temperature=0.0,
-                max_output_tokens=512,
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-                response_mime_type="application/json",
-                response_schema=SCHEMA_SELECCIO_IMATGE,
-            ),
-        )
-        dades = _parsejar_json_segur(resp.text)
+    contents = [types.Content(role="user", parts=parts)]
+
+    configs_intents = [
+        types.GenerateContentConfig(
+            temperature=0.0,
+            max_output_tokens=512,
+            response_mime_type="application/json",
+            response_schema=SCHEMA_SELECCIO_IMATGE,
+        ),
+        types.GenerateContentConfig(
+            temperature=0.0,
+            max_output_tokens=512,
+        ),
+    ]
+
+    ultim_error = None
+    for idx_cfg, cfg in enumerate(configs_intents):
         try:
-            idx_triat = int(dades.get("index_escollit", -1))
-        except (ValueError, TypeError):
-            idx_triat = -1
-
-        rebutjades = set()
-        for item in (dades.get("imatges_rebutjades_firma_o_dades") or []):
+            resp, model_v = generar_amb_fallback(MODELS_REDACCIO, contents, cfg)
+            dades = _parsejar_json_segur(resp.text)
             try:
-                rebutjades.add(int(item))
+                idx_triat = int(dades.get("index_escollit", -1))
             except (ValueError, TypeError):
-                pass
-        motiu = (dades.get("motiu") or "").strip()
+                idx_triat = -1
 
-        if idx_triat == -1 or idx_triat in rebutjades or not (0 <= idx_triat < len(mostra)):
-            print(f"  [IMG SEGURETAT] Model {model_v} descarta totes les candidates ({motiu or 'firma/dades personals'}). Es publicarà sense portada.")
-            return []
+            rebutjades = set()
+            for item in (dades.get("imatges_rebutjades_firma_o_dades") or []):
+                try:
+                    rebutjades.add(int(item))
+                except (ValueError, TypeError):
+                    pass
+            motiu = (dades.get("motiu") or "").strip()
 
-        triada = mostra[idx_triat]
-        print(f"  [IMG SELECCIÓ IA] Model {model_v} aprova índex {idx_triat}/{len(mostra)-1} ({triada.get('origen_web', 'correu')}): {motiu[:100]}")
-        return [triada]
-    except Exception as e:
-        print(f"  [IMG SEGURETAT] Error validant imatges amb visió ({e}). Es descarten per evitar filtrar firmes (fail-closed).")
-        return []
+            if idx_triat == -1 or idx_triat in rebutjades or not (0 <= idx_triat < len(mostra)):
+                print(f"  [IMG SEGURETAT] Model {model_v} descarta totes les candidates ({motiu or 'firma/dades personals'}). Es publicarà sense portada.")
+                return []
+
+            triada = mostra[idx_triat]
+            print(f"  [IMG SELECCIÓ IA] Model {model_v} aprova índex {idx_triat}/{len(mostra)-1} ({triada.get('origen_web', 'correu')}): {motiu[:100]}")
+            return [triada]
+        except Exception as e:
+            ultim_error = e
+            if idx_cfg == 0 and ("400" in str(e) or "INVALID_ARGUMENT" in str(e)):
+                print("  [IMG SEGURETAT] Reintentant validació visual en mode JSON pla...")
+                continue
+            break
+
+    print(f"  [IMG SEGURETAT] Error validant imatges amb visió ({ultim_error}). Es descarten per evitar filtrar firmes (fail-closed).")
+    return []
 
 
 def _url_imatge_de_tag(tag, base_url=""):
@@ -1624,27 +1642,42 @@ def _url_imatge_de_tag(tag, base_url=""):
     return ""
 
 
+def _variants_url_alta_resolucio(url):
+    """Si és una miniatura Drupal (/sites/.../files/styles/.../public/...), prova primer l'original."""
+    if not url:
+        return []
+    m = PATRO_DRUPAL_STYLE_IMG.match(url)
+    if m:
+        url_orig = f"{m.group(1)}{m.group(2)}"
+        if url_orig != url:
+            return [url_orig, url]
+    return [url]
+
+
 def _descarregar_imatge_url(url, referer="", mode_lectura=False, es_inline_email=False, forcar_editor=False):
     if not url or not url.startswith(("http://", "https://")):
         return None
-    try:
-        extra = {"Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
-        if referer:
-            extra["Referer"] = referer
-        r = _peticio_http_externa(url, extra_headers=extra, timeout=16)
-        if r.status_code == 200:
-            ctype = (r.headers.get("Content-Type") or "").lower()
-            if ctype and not (ctype.startswith("image/") or "octet-stream" in ctype):
-                return None
-            return validar_imatge(
-                r.content,
-                url,
-                mode_lectura=mode_lectura,
-                es_inline_email=es_inline_email,
-                forcar_editor=forcar_editor,
-            )
-    except Exception:
-        pass
+    extra = {"Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
+    if referer:
+        extra["Referer"] = referer
+    for url_prova in _variants_url_alta_resolucio(url):
+        try:
+            r = _peticio_http_externa(url_prova, extra_headers=extra, timeout=16)
+            if r.status_code == 200:
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                if ctype and not (ctype.startswith("image/") or "octet-stream" in ctype):
+                    continue
+                im = validar_imatge(
+                    r.content,
+                    url_prova,
+                    mode_lectura=mode_lectura,
+                    es_inline_email=es_inline_email,
+                    forcar_editor=forcar_editor,
+                )
+                if im:
+                    return im
+        except Exception:
+            continue
     return None
 
 
@@ -2016,7 +2049,7 @@ def _localitzar_contenidor_article(soup, url):
 
 
 def _recollir_urls_imatge_carrusel(zona, base_url):
-    """Extreu exclusivament imatges que pertanyen a un carrusel/slider/galeria."""
+    """Extreu exclusivament imatges que pertanyen a un carrusel/slider/galeria (prioritzant enllaços a mida completa)."""
     if not zona:
         return []
 
@@ -2035,6 +2068,21 @@ def _recollir_urls_imatge_carrusel(zona, base_url):
     vistos = set()
 
     for bloc in blocs:
+        # 1) Primer enllaços directes a fotos en alta resolució (típics de galeries Drupal/WordPress)
+        for a in bloc.find_all("a", href=True):
+            u = urljoin(base_url, a["href"].strip())
+            low = u.lower().split("?")[0]
+            if (
+                low.endswith(EXTENSIONS_IMATGE)
+                or "/documents/" in low
+                or "/o/adaptive-media/" in low
+                or "/image/journal/" in u.lower()
+                or "/sites/default/files/" in low
+            ) and u not in vistos and not _es_nom_arxiu_firma(u) and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
+                vistos.add(u)
+                candidates.append((u, a.get_text(" ", strip=True)[:160]))
+
+        # 2) Després tags <img> i <source>
         elements = ([bloc] if getattr(bloc, "name", None) == "img" else [])
         elements.extend(bloc.find_all(["img", "source"]))
 
@@ -2067,19 +2115,6 @@ def _recollir_urls_imatge_carrusel(zona, base_url):
                     vistos.add(u)
                     candidates.append((u, bloc.get_text(" ", strip=True)[:220]))
 
-        for a in bloc.find_all("a", href=True):
-            u = urljoin(base_url, a["href"].strip())
-            low = u.lower().split("?")[0]
-            if (
-                low.endswith(EXTENSIONS_IMATGE)
-                or "/documents/" in low
-                or "/o/adaptive-media/" in low
-                or "/image/journal/" in u.lower()
-                or "/sites/default/files/" in low
-            ) and u not in vistos and not _es_nom_arxiu_firma(u) and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
-                vistos.add(u)
-                candidates.append((u, a.get_text(" ", strip=True)[:160]))
-
     return candidates
 
 
@@ -2089,6 +2124,19 @@ def _recollir_urls_imatge_zona(zona, base_url):
     if not zona:
         return candidates
     vistos = set()
+
+    for a_tag in zona.find_all("a", href=True):
+        href = urljoin(base_url, a_tag["href"].strip())
+        low = href.lower().split("?")[0]
+        if (
+            low.endswith(EXTENSIONS_IMATGE)
+            or "/documents/" in low
+            or "/o/adaptive-media/" in low
+            or "/image/journal/" in href.lower()
+            or "/sites/default/files/" in low
+        ) and href not in vistos and not _es_nom_arxiu_firma(href) and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
+            vistos.add(href)
+            candidates.append((href, a_tag.get_text(" ", strip=True)[:120]))
 
     for img_tag in zona.find_all("img"):
         u = _url_imatge_de_tag(img_tag, base_url=base_url)
@@ -2117,19 +2165,6 @@ def _recollir_urls_imatge_zona(zona, base_url):
         ):
             vistos.add(u_s)
             candidates.append((u_s, ""))
-
-    for a_tag in zona.find_all("a", href=True):
-        href = urljoin(base_url, a_tag["href"].strip())
-        low = href.lower().split("?")[0]
-        if (
-            low.endswith(EXTENSIONS_IMATGE)
-            or "/documents/" in low
-            or "/o/adaptive-media/" in low
-            or "/image/journal/" in href.lower()
-            or "/sites/default/files/" in low
-        ) and href not in vistos and not _es_nom_arxiu_firma(href) and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
-            vistos.add(href)
-            candidates.append((href, a_tag.get_text(" ", strip=True)[:120]))
 
     for elem_bg in zona.find_all(style=re.compile(r"background-image", re.IGNORECASE)):
         m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""), re.IGNORECASE)
@@ -2232,7 +2267,7 @@ def llegir_enllac_nota_premsa(url):
         for u, ctx_i in _recollir_urls_liferay_html_brut(raw_contenidor_html, url)[:16]:
             _afegir_cua(u, 2, "LIFERAY_RAW", ctx_i)
 
-        if not es_estricte and not cua_imatges:
+        if not cua_imatges:
             for u, ctx_i in _recollir_urls_imatge_zona(soup.body or soup, url):
                 _afegir_cua(u, 3, "BODY_FALLBACK", ctx_i)
 
@@ -2252,7 +2287,7 @@ def llegir_enllac_nota_premsa(url):
                 img_ok["prioritat_web"] = prio
                 img_ok["origen_web"] = origen
                 img_ok["context_imatge"] = ctx_img
-                print(f"  [IMG WEB:{origen} p={prio}] ({img_ok['ample']}x{img_ok['alt']} px): {img_url[:180]}")
+                print(f"  [IMG WEB:{origen} p={prio}] ({img_ok['ample']}x{img_ok['alt']} px): {img_ok.get('nom_ref', img_url)[:180]}")
                 imatges_web.append(img_ok)
 
         for tag_txt in contenidor.find_all(["script", "style", "noscript", "form"]):
@@ -2391,7 +2426,6 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_net}")
 
         elif content_type.startswith("image/") or filename_low.endswith(EXTENSIONS_IMATGE):
-            # Es processen després de llegir tot l'HTML per poder identificar els cid: de la firma en qualsevol ordre MIME
             imatges_mime_pendents.append((payload, filename, filename_low, content_type, disposition, content_id))
 
     cos_pla = "\n".join(text_pla).strip()
@@ -2597,23 +2631,25 @@ def _construir_material_base(correu, incloure_avis_imatges=True):
     ).strip()
 
 
-def _adjuntar_parts_multimodals(contents, correu, paraules_font=0):
-    if paraules_font < 120:
+def _construir_contents_multimodal(text_base, correu, paraules_font=0, incloure_imatges=True):
+    parts = [types.Part.from_text(text=text_base)]
+    if incloure_imatges and paraules_font < 120:
         imgs_per_llegir = correu.get("imatges_lectura") or correu.get("imatges") or []
         for im in imgs_per_llegir[:3]:
-            contents.append(
+            parts.append(
                 types.Part.from_bytes(
                     data=im["bytes"],
                     mime_type=im["mime"],
                 )
             )
     for pdf_bytes in correu.get("pdfs_escanejats", []):
-        contents.append(
+        parts.append(
             types.Part.from_bytes(
                 data=pdf_bytes,
                 mime_type="application/pdf",
             )
         )
+    return [types.Content(role="user", parts=parts)]
 
 
 def _processar_cronica_integra(correu, autor_cfg, entrades_existents_wp):
@@ -2646,9 +2682,7 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
         f"ASSUMPTE: {netejar_etiqueta_spam(correu['assumpte'])}\n\n"
         f"{text_original[:15000]}"
     )
-    contents = [material_cronica]
-    for pdf_bytes in correu["pdfs_escanejats"]:
-        contents.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
+    contents = _construir_contents_multimodal(material_cronica, correu, paraules_font=999, incloure_imatges=False)
 
     try:
         resp, _ = generar_amb_fallback(
@@ -2789,8 +2823,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
   - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
 """
-    contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
+    contents = _construir_contents_multimodal(material_base, correu, paraules_font=paraules_font, incloure_imatges=True)
 
     resp, _ = generar_amb_fallback(
         MODELS_CLASSIFICACIO,
@@ -2875,8 +2908,7 @@ ESTRUCTURA HTML NETA:
 
 Titular periodístic de referència: "{titol_ref}"
 """
-    contents = [material_base]
-    _adjuntar_parts_multimodals(contents, correu, paraules_font=paraules_font)
+    contents = _construir_contents_multimodal(material_base, correu, paraules_font=paraules_font, incloure_imatges=True)
 
     resp, model_usat = generar_amb_fallback(
         MODELS_REDACCIO,
