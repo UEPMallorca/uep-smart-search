@@ -17,6 +17,8 @@ jobs:
   llegir-correus:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      tcp_fail: ${{ steps.check_net.outputs.tcp_fail }}
     steps:
       - name: Descarregar repositori
         uses: actions/checkout@v4
@@ -26,10 +28,8 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Instal·lar dependències
-        run: pip install requests beautifulsoup4 pillow google-genai pypdf python-docx
-
-      - name: Registrar IP del runner i provar ports
+      - name: Registrar IP del runner i comprovar ports
+        id: check_net
         env:
           IMAP_HOST: ${{ secrets.IMAP_HOST }}
         run: |
@@ -41,37 +41,53 @@ jobs:
           import os, socket
 
           imap_host = os.environ.get("IMAP_HOST", "").strip()
-          ip_wp = None
-          ip_imap = None
 
-          try:
-              ip_wp = socket.gethostbyname("uepmallorca.app")
-              print(f"DNS  WP: OK ({ip_wp})")
-          except Exception as e:
-              print(f"DNS  WP: FAIL -> {e}")
+          def resoldre(etiqueta, host, port):
+              try:
+                  return {i[4][0] for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+              except Exception as e:
+                  print(f"DNS  {etiqueta}:{port} FAIL -> {e}")
+                  return set()
+
+          ips_wp = resoldre("WP", "uepmallorca.app", 443)
+          if ips_wp:
+              print(f"DNS  WP: OK ({', '.join(sorted(ips_wp))})")
 
           if imap_host:
-              try:
-                  ip_imap = socket.gethostbyname(imap_host)
-                  mateixa = "SÍ" if (ip_wp and ip_imap == ip_wp) else "NO"
+              ips_imap = resoldre("IMAP", imap_host, 993)
+              if ips_imap:
+                  mateixa = "SÍ" if (ips_wp and (ips_wp & ips_imap)) else "NO"
                   print(f"DNS  IMAP: OK (mateixa IP que WP: {mateixa})")
-              except Exception as e:
-                  print(f"DNS  IMAP: FAIL -> {e}")
 
-          objectius = [("WP", "uepmallorca.app", 443)]
+          wp_ok = False
+          try:
+              with socket.create_connection(("uepmallorca.app", 443), timeout=8):
+                  wp_ok = True
+                  print("OK   WP:443")
+          except Exception as e:
+              print(f"FAIL WP:443 -> {e}")
+
+          imap_ok = True
           if imap_host:
-              objectius.append(("IMAP", imap_host, 993))
-              objectius.append(("IMAP", imap_host, 143))
-
-          for etiqueta, host, port in objectius:
+              imap_ok = False
               try:
-                  with socket.create_connection((host, port), timeout=6):
-                      print(f"OK   {etiqueta}:{port}")
+                  with socket.create_connection((imap_host, 993), timeout=8):
+                      imap_ok = True
+                      print("OK   IMAP:993")
               except Exception as e:
-                  print(f"FAIL {etiqueta}:{port} -> {e}")
+                  print(f"FAIL IMAP:993 -> {e}")
+
+          tcp_fail = "true" if (not wp_ok or not imap_ok) else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"tcp_fail={tcp_fail}\n")
           PY
 
+      - name: Instal·lar dependències
+        if: steps.check_net.outputs.tcp_fail != 'true'
+        run: pip install requests beautifulsoup4 pillow google-genai pypdf python-docx
+
       - name: Processar correus i publicar a WordPress
+        if: steps.check_net.outputs.tcp_fail != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WP_USER: ${{ secrets.WP_USER }}
@@ -82,6 +98,80 @@ jobs:
         run: python lector_correus.py
 
       - name: Desar registre de correus processats
+        if: always() && steps.check_net.outputs.tcp_fail != 'true'
+        run: |
+          git config user.name "UEP Bot"
+          git config user.email "hola@uepmallorca.app"
+          git add correus_processats.json
+          git commit -m "Actualitzar registre correus processats" || exit 0
+          git pull --rebase origin main
+          git push origin main
+
+  reintent-altra-ip:
+    needs: llegir-correus
+    if: needs.llegir-correus.outputs.tcp_fail == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descarregar repositori
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Registrar IP del 2n runner i comprovar ports
+        id: check_net2
+        env:
+          IMAP_HOST: ${{ secrets.IMAP_HOST }}
+        run: |
+          date -u +"UTC: %Y-%m-%d %H:%M:%S"
+          curl -s --max-time 10 https://ipinfo.io/json || true
+          echo ""
+          echo "--- DNS i prova TCP (2n intent) ---"
+          python - <<'PY'
+          import os, socket
+
+          imap_host = os.environ.get("IMAP_HOST", "").strip()
+
+          wp_ok = False
+          try:
+              with socket.create_connection(("uepmallorca.app", 443), timeout=8):
+                  wp_ok = True
+                  print("OK   WP:443")
+          except Exception as e:
+              print(f"FAIL WP:443 -> {e}")
+
+          imap_ok = True
+          if imap_host:
+              imap_ok = False
+              try:
+                  with socket.create_connection((imap_host, 993), timeout=8):
+                      imap_ok = True
+                      print("OK   IMAP:993")
+              except Exception as e:
+                  print(f"FAIL IMAP:993 -> {e}")
+
+          if not wp_ok or not imap_ok:
+              raise SystemExit(1)
+          PY
+
+      - name: Instal·lar dependències
+        run: pip install requests beautifulsoup4 pillow google-genai pypdf python-docx
+
+      - name: Processar correus i publicar a WordPress (2n intent)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          WP_USER: ${{ secrets.WP_USER }}
+          WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
+          IMAP_HOST: ${{ secrets.IMAP_HOST }}
+          IMAP_USER: ${{ secrets.IMAP_USER }}
+          IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+        run: python lector_correus.py
+
+      - name: Desar registre de correus processats
+        if: always() && steps.check_net2.outcome == 'success'
         run: |
           git config user.name "UEP Bot"
           git config user.email "hola@uepmallorca.app"
