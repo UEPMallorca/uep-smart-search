@@ -159,6 +159,19 @@ SCHEMA_CRONICA = types.Schema(
     ],
 )
 
+SCHEMA_SELECCIO_IMATGE = types.Schema(
+    type=types.Type.OBJECT,
+    properties={
+        "index_escollit": types.Schema(type=types.Type.INTEGER),
+        "motiu": types.Schema(type=types.Type.STRING),
+        "imatges_rebutjades_firma_o_dades": types.Schema(
+            type=types.Type.ARRAY,
+            items=types.Schema(type=types.Type.INTEGER),
+        ),
+    },
+    required=["index_escollit", "motiu", "imatges_rebutjades_firma_o_dades"],
+)
+
 PATRO_YOUTUBE_ID = re.compile(
     r"(?:https?://)?(?:www\.|m\.)?"
     r"(?:(?:youtube|youtube-nocookie)\.com/(?:watch\?(?:[^\"'\s<>]*&)?v=|embed/|shorts/|live/)|youtu\.be/)"
@@ -176,6 +189,12 @@ PARAULES_LINK_VIDEO_TRACKING = (
     "teaser", "clip", "mira el", "ver el", "veure el", "ver vídeo", "veure vídeo",
 )
 
+DOMINIS_DESCARREGA_FOTOS = (
+    "drive.google.com", "docs.google.com", "dropbox.com", "1drv.ms",
+    "onedrive.live.com", "sharepoint.com", "wetransfer.com", "we.tl",
+    "gofile.me", "gofile.io", "flickr.com", "photos.app.goo.gl", "box.com", "mega.nz",
+)
+
 DOMINIS_ENLLAC_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
     "youtu.be", "youtube-nocookie.com", "tiktok.com", "linkedin.com", "whatsapp.com", "t.me",
@@ -183,7 +202,10 @@ DOMINIS_ENLLAC_IGNORAR = (
     "images.acblnk.com", "viewstripo.email", "stripo.email",
     "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com",
     "salseoapp.com", "uepmallorca.app",
-    "we.tl", "wetransfer.com", "gofile.me", "gofile.io"
+    "we.tl", "wetransfer.com", "gofile.me", "gofile.io",
+    "drive.google.com", "docs.google.com", "dropbox.com", "1drv.ms",
+    "onedrive.live.com", "sharepoint.com", "photos.app.goo.gl",
+    "flickr.com", "box.com", "mega.nz",
 )
 
 DOMINIS_CORREU_GENERIC = (
@@ -222,7 +244,7 @@ TEXTOS_ENLLAC_PRIORITARIS = (
 
 PARAULES_IMATGE_IGNORAR = (
     "logo", "icon", "icono", "favicon", "facebook", "instagram", "twitter", "youtube",
-    "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "firma",
+    "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "signatura", "firma",
     "footer", "header", "capcalera", "cabecera", "pie-de-pagina", "peu-de-pagina",
     "escudo", "escut", "banner", "franja", "separador", "divider", "bullet",
     "fletxa", "flecha", "arrow", "marca-consell", "marca_consell", "cunya", "cunyalila",
@@ -233,7 +255,65 @@ PARAULES_IMATGE_IGNORAR = (
     "monkey_rewards", "intuit-mc-rewards"
 )
 
+PATRO_FIRMA_NOM_ARXIU = re.compile(
+    r"(?:signatura|signature|outlook[-_]|vcard|mail[-_]sig|email[-_]sig|"
+    r"pie[-_]de[-_]pagina|peu[-_]de[-_]pagina|footer|"
+    r"tarjeta[-_\s]*visita|targeta[-_\s]*visita|business[-_\s]*card|contact[-_\s]*card)",
+    re.IGNORECASE,
+)
+
+PATRO_FIRMA_PARAULA = re.compile(
+    r"(?:^|[_\-\s/])(?:mi[_\-\s]?)?firma(?:$|[_\-\s/.])",
+    re.IGNORECASE,
+)
+
+PATRO_EXCEPCIO_FIRMA_CULTURAL = re.compile(
+    r"(?:llibre|libro|ejemplar|exemplar|autor|autores|disc|disco|contract|acord|conveni|manifest)",
+    re.IGNORECASE,
+)
+
+PATRO_BLOC_FIRMA_HTML = re.compile(
+    r"(?:^|[\s_-])(?:signature|signatura|firma|gmail_signature|outlook[-_]?sig(?:nature)?|"
+    r"moz-signature|apple-mail-sig|mail[-_]?sig)(?:$|[\s_-])",
+    re.IGNORECASE,
+)
+
+PATRO_TEXT_DESCARREGA_FOTOS = re.compile(
+    r"\b(?:"
+    r"descarg(?:a|ar)\s+(?:de\s+)?im[aá]genes|"
+    r"desc[aà]rreg(?:a|ar)\s+(?:d'|de\s+)?imatges|"
+    r"descarg(?:a|ar)\s+fotos|descarreg(?:a|ar)\s+fotos|"
+    r"material\s+gr[aàá]fic[o]?|"
+    r"fotos?\s+(?:en\s+)?alta|im[aá]genes?\s+(?:en\s+)?alta|imatges?\s+(?:en\s+)?alta|"
+    r"galer[ií]a\s+de\s+fotos|carpeta\s+de\s+(?:fotos|im[aá]genes|imatges)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+PATRO_COMIAT_FIRMA = re.compile(
+    r"\b(?:"
+    r"cordialment|atentament|salutacions(?:\s+cordials)?|una\s+abra[cç]ada|"
+    r"un\s+saludo|saludos(?:\s+cordiales)?|atentamente|recibe\s+un\s+cordial|un\s+abrazo|"
+    r"best\s+regards|kind\s+regards|warm\s+regards|sincerely"
+    r")\b",
+    re.IGNORECASE,
+)
+
+PATRO_AVIS_LEGAL_CORREU = re.compile(
+    r"\b(?:"
+    r"confidencial(?:itat|idad)?|rgpd|lopd|protecci[oó]n?\s+de\s+d(?:at|ad)es|"
+    r"exclusivament(?:e)?\s+a(?:l\s+seu|\s+su)\s+destinatari|"
+    r"av[ií]s\s+legal|aviso\s+legal"
+    r")\b",
+    re.IGNORECASE,
+)
+
 EXTENSIONS_IMATGE = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+EXTENSIONS_NO_IMATGE = (
+    ".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".csv",
+    ".xls", ".xlsx", ".ppt", ".pptx", ".zip", ".rar", ".7z",
+    ".mp3", ".wav", ".mp4", ".mov", ".avi", ".webm",
+)
 
 PARAMETRES_RASTREIG = {
     "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
@@ -916,7 +996,6 @@ def extreure_videos_youtube(cos_html, cos_text, max_candidats=3):
         if vid not in ids:
             ids.append(vid)
 
-    # Si el newsletter usa enllaços de seguiment (Mailchimp, etc.), resolem només els que anuncien vídeo
     if soup_vid and len(ids) < max_candidats:
         intents_tracking = 0
         vistos_href = set()
@@ -1032,6 +1111,258 @@ def obtenir_miniatura_youtube(videos_youtube):
     return None
 
 
+def _es_nom_arxiu_firma(nom_referencia=""):
+    low = unquote(nom_referencia or "").lower()
+    if not low:
+        return False
+    if PATRO_FIRMA_NOM_ARXIU.search(low):
+        return True
+    if PATRO_FIRMA_PARAULA.search(low) and not PATRO_EXCEPCIO_FIRMA_CULTURAL.search(low):
+        return True
+    return False
+
+
+def _analitzar_context_imatges_html(cos_html):
+    """Detecta Content-ID (cid:) i URLs dins blocs de firma o rere una fórmula de comiat."""
+    cids_firma = set()
+    urls_firma = set()
+    if not cos_html:
+        return cids_firma, urls_firma
+
+    soup = BeautifulSoup(cos_html, "html.parser")
+
+    def _registrar_img(img):
+        src = (img.get("src") or "").strip()
+        if src.lower().startswith("cid:"):
+            cid_net = unquote(src[4:]).strip("<> ").lower()
+            if cid_net:
+                cids_firma.add(cid_net)
+        elif src:
+            urls_firma.add(src)
+            urls_firma.add(html_lib.unescape(src))
+
+    for elem in soup.find_all(True):
+        ident = " ".join(filter(None, [
+            elem.get("id") or "",
+            " ".join(elem.get("class") or []),
+            elem.get("data-smartmail") or "",
+        ]))
+        if ident and PATRO_BLOC_FIRMA_HTML.search(ident):
+            for img in elem.find_all("img"):
+                _registrar_img(img)
+
+    nodes_comiat = [
+        s for s in soup.find_all(string=PATRO_COMIAT_FIRMA)
+        if s.parent and s.parent.name not in ("script", "style", "head", "title")
+    ]
+    for node_c in reversed(nodes_comiat):
+        bloc_text = node_c.parent.get_text(" ", strip=True) if node_c.parent else str(node_c).strip()
+        if len(bloc_text) > 120:
+            continue
+        text_despres = " ".join(
+            t.strip()
+            for t in node_c.find_all_next(string=True)
+            if t.parent and t.parent.name not in ("script", "style") and t.strip()
+        )
+        es_final_correu = len(text_despres) <= 600 or (
+            len(text_despres) <= 2500 and bool(PATRO_AVIS_LEGAL_CORREU.search(text_despres))
+        )
+        if es_final_correu:
+            for img in node_c.find_all_next("img"):
+                _registrar_img(img)
+            break
+
+    return cids_firma, urls_firma
+
+
+def extreure_enllacos_fotos_correu(html_body, text_body=""):
+    """Recull enllaços de descàrrega de fotos (Google Drive, imatges directes, etc.) amb el seu context."""
+    enllacos = []
+    vistes = set()
+
+    if html_body:
+        soup = BeautifulSoup(html_body, "html.parser")
+        for a in soup.find_all("a", href=True):
+            href = a["href"].strip()
+            if not href.startswith(("http://", "https://")) or href in vistes:
+                continue
+            low_href = href.lower()
+            anchor_txt = a.get_text(" ", strip=True)
+            prev_txt = ""
+            if a.previous_sibling is not None:
+                if isinstance(a.previous_sibling, str):
+                    prev_txt = a.previous_sibling[-120:]
+                else:
+                    prev_txt = a.previous_sibling.get_text(" ", strip=True)[-120:]
+            parent_txt = ""
+            if a.parent and a.parent.name not in ("body", "html", "table", "tbody"):
+                pt = a.parent.get_text(" ", strip=True)
+                if len(pt) <= 300:
+                    parent_txt = pt
+
+            es_domini_fotos = any(d in low_href for d in DOMINIS_DESCARREGA_FOTOS)
+            es_img_directa = low_href.split("?")[0].endswith(EXTENSIONS_IMATGE)
+            te_avis_fotos = bool(PATRO_TEXT_DESCARREGA_FOTOS.search(f"{anchor_txt} {prev_txt} {parent_txt}"))
+            if es_domini_fotos or te_avis_fotos or (es_img_directa and te_avis_fotos):
+                vistes.add(href)
+                enllacos.append((href, te_avis_fotos))
+
+    if text_body:
+        for m in re.finditer(r"https?://[^\s<>\"'\)\]]+", text_body):
+            u = m.group(0).rstrip(".,;:)")
+            if u in vistes:
+                continue
+            low_u = u.lower()
+            inici = max(0, m.start() - 120)
+            context = text_body[inici:m.start()]
+            es_domini_fotos = any(d in low_u for d in DOMINIS_DESCARREGA_FOTOS)
+            te_avis_fotos = bool(PATRO_TEXT_DESCARREGA_FOTOS.search(context))
+            if es_domini_fotos or te_avis_fotos:
+                vistes.add(u)
+                enllacos.append((u, te_avis_fotos))
+
+    return enllacos
+
+
+def _resoldre_url_fotos_externa(url):
+    try:
+        with requests.get(
+            url,
+            headers={"User-Agent": BROWSER_HEADERS["User-Agent"]},
+            allow_redirects=True,
+            stream=True,
+            timeout=8,
+        ) as r:
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            return (r.url or url).strip(), ctype
+    except Exception:
+        return url, ""
+
+
+def _descarregar_fitxer_drive(file_id, nom_fitxer="drive-foto.jpg", max_bytes=15 * 1024 * 1024):
+    url_dl = f"https://drive.google.com/uc?export=download&id={file_id}"
+    try:
+        with requests.get(
+            url_dl,
+            headers={"User-Agent": BROWSER_HEADERS["User-Agent"]},
+            allow_redirects=True,
+            stream=True,
+            timeout=15,
+        ) as r:
+            if r.status_code != 200:
+                return None
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            if "text/html" in ctype:
+                return None
+            clen = int(r.headers.get("Content-Length") or 0)
+            if clen and clen > max_bytes:
+                return None
+            buf = io.BytesIO()
+            for chunk in r.iter_content(chunk_size=65536):
+                buf.write(chunk)
+                if buf.tell() > max_bytes:
+                    return None
+            dades = buf.getvalue()
+        return validar_imatge(dades, nom_fitxer, mode_lectura=False, es_inline_email=False, forcar_editor=False)
+    except Exception:
+        return None
+
+
+def _descarregar_imatges_fotos_externes(enllacos_fotos, max_imgs=4):
+    """Descarrega fotos públiques de Google Drive o URLs directes d'imatge i retorna (imatges, urls_gestionades)."""
+    imatges = []
+    urls_gestionades = set()
+    vistos_hash = set()
+    resolucions = 0
+
+    for url_orig, te_avis_fotos in (enllacos_fotos or []):
+        if len(imatges) >= max_imgs:
+            break
+        url_actual = url_orig
+        low = url_actual.lower()
+        ctype_resolt = ""
+
+        # Resolem redireccions només si el correu avisa de descàrrega de fotos i no és un domini ja reconegut
+        if (
+            te_avis_fotos
+            and resolucions < 2
+            and not any(d in low for d in DOMINIS_DESCARREGA_FOTOS)
+            and not low.split("?")[0].endswith(EXTENSIONS_IMATGE)
+        ):
+            resolucions += 1
+            url_actual, ctype_resolt = _resoldre_url_fotos_externa(url_orig)
+            low = url_actual.lower()
+
+        if ctype_resolt.startswith("image/") or low.split("?")[0].endswith(EXTENSIONS_IMATGE):
+            urls_gestionades.add(url_orig)
+            im = _descarregar_imatge_url(url_actual, mode_lectura=False, es_inline_email=False, forcar_editor=False)
+            if im and im["hash"] not in vistos_hash:
+                vistos_hash.add(im["hash"])
+                im["origen_web"] = "LINK_FOTO"
+                imatges.append(im)
+                print(f"  [IMG LINK] Descarregada '{url_actual[:120]}' ({im['ample']}x{im['alt']} px)")
+            continue
+
+        if "drive.google.com" not in low:
+            if any(d in low for d in DOMINIS_DESCARREGA_FOTOS):
+                urls_gestionades.add(url_orig)
+                print(f"  [IMG ENLLAÇ EXTERN] Enllaç de fotos detectat (no automatitzable sense accés): {url_actual[:140]}")
+            continue
+
+        urls_gestionades.add(url_orig)
+        m_folder = re.search(r"/folders/([A-Za-z0-9_-]{15,})", url_actual)
+        m_file = re.search(r"/file/d/([A-Za-z0-9_-]{15,})", url_actual)
+        qs_id = (parse_qs(urlparse(url_actual).query).get("id") or [""])[0].strip()
+
+        if m_folder:
+            folder_id = m_folder.group(1)
+            embed_url = f"https://drive.google.com/embeddedfolderview?id={folder_id}#list"
+            try:
+                r = requests.get(embed_url, headers={"User-Agent": BROWSER_HEADERS["User-Agent"]}, timeout=15)
+                if r.status_code != 200:
+                    print(f"  [IMG DRIVE] Carpeta no accessible públicament (HTTP {r.status_code}): {url_actual[:120]}")
+                    continue
+                soup_f = BeautifulSoup(r.text, "html.parser")
+                entries = soup_f.select(".flip-entry")
+                descarregades = 0
+                for entry in entries:
+                    if len(imatges) >= max_imgs:
+                        break
+                    eid = (entry.get("id") or "").replace("entry-", "").strip()
+                    title_el = entry.select_one(".flip-entry-title")
+                    nom_f = (title_el.get_text(" ", strip=True) if title_el else "drive-foto.jpg").strip()
+                    nom_low = nom_f.lower()
+                    if not eid or nom_low.endswith(EXTENSIONS_NO_IMATGE):
+                        continue
+                    if _es_nom_arxiu_firma(nom_low):
+                        continue
+                    im = _descarregar_fitxer_drive(eid, nom_fitxer=nom_f)
+                    if im and im["hash"] not in vistos_hash:
+                        vistos_hash.add(im["hash"])
+                        im["origen_web"] = "DRIVE"
+                        imatges.append(im)
+                        descarregades += 1
+                        print(f"  [IMG DRIVE] Descarregada '{nom_f}' ({im['ample']}x{im['alt']} px)")
+                if descarregades == 0:
+                    print(f"  [IMG DRIVE] No s'han pogut obtenir imatges públiques de la carpeta: {url_actual[:120]}")
+            except Exception as e:
+                print(f"  [IMG DRIVE] Avís accedint a carpeta: {e}")
+        elif m_file or (qs_id and len(qs_id) >= 15):
+            fid = m_file.group(1) if m_file else qs_id
+            im = _descarregar_fitxer_drive(fid, nom_fitxer=f"drive-{fid[:8]}.jpg")
+            if im and im["hash"] not in vistos_hash:
+                vistos_hash.add(im["hash"])
+                im["origen_web"] = "DRIVE"
+                imatges.append(im)
+                print(f"  [IMG DRIVE] Descarregat fitxer {fid[:10]} ({im['ample']}x{im['alt']} px)")
+            else:
+                print(f"  [IMG DRIVE] Fitxer no accessible públicament o no vàlid: {url_actual[:120]}")
+        else:
+            print(f"  [IMG DRIVE] Format d'enllaç no reconegut: {url_actual[:120]}")
+
+    return imatges, urls_gestionades
+
+
 def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
     w, h = img_rgb.size
     escala_fons = max(ample_obj / float(w), alt_obj / float(h))
@@ -1062,6 +1393,8 @@ def _convertir_vertical_a_rectangular(img_rgb, ample_obj=1200, alt_obj=900):
 def validar_imatge(dades_bytes, nom_referencia="", mode_lectura=False, es_inline_email=False, forcar_editor=False):
     mida_min_bytes = 2 * 1024 if (mode_lectura or forcar_editor) else 7 * 1024
     if not dades_bytes or len(dades_bytes) < mida_min_bytes:
+        return None
+    if _es_nom_arxiu_firma(nom_referencia):
         return None
     nom_low = unquote(nom_referencia or "").lower()
     if not forcar_editor and any(p in nom_low for p in PARAULES_IMATGE_IGNORAR):
@@ -1202,20 +1535,25 @@ def _puntuar_imatge_per_context(img_dict, text_context=""):
 
 
 def _triar_millor_imatge_amb_gemini(candidates, assumpte, text_referencia):
+    """Filtre visual OBLIGATORI (fins i tot amb 1 sola imatge) i fail-closed per protegir firmes i dades personals."""
     if not candidates:
         return []
-    if len(candidates) == 1:
-        return candidates[:1]
 
     mostra = candidates[:6]
     prompt_foto = (
-        "Tens diverses fotografies candidates per il·lustrar una notícia cultural de Mallorca.\n"
+        "Actua com a filtre estricte de privadesa i edició fotogràfica per a un diari digital.\n"
         f"Assumpte / titular: {netejar_etiqueta_spam(assumpte)}\n"
-        f"Context: {(text_referencia or '')[:1200]}\n\n"
-        "Respon ÚNICAMENT amb el número d'índex (0, 1, 2...) de la fotografia real més adequada i representativa d'aquesta notícia.\n"
-        "DESCARTA banners promocionals genèrics, cartells d'altres campanyes, codis QR, icones decoratives, "
-        "captures de text o fotos antigues de la portada que no corresponguin a l'acte descrit."
+        f"Context: {(text_referencia or '')[:1000]}\n\n"
+        "REGLA CRÍTICA DE PRIVADESA — DESCARTA OBLIGATÒRIAMENT (inclou-la a `imatges_rebutjades_firma_o_dades`) qualsevol imatge que sigui:\n"
+        "- Una **firma de correu electrònic** o **targeta de visita / contacte** (encara que dugui un logotip al costat).\n"
+        "- Una imatge que contingui **dades personals o de contacte del remitent**: nom i cognoms amb càrrec, número de telèfon, adreça postal, correu electrònic o combinació d'aquests elements.\n"
+        "- Un logotip corporatiu/institucional aïllat, segell, escut, bandera, banner de peu de correu, codi QR o captura de pantalla de text.\n"
+        "- Una foto que no correspongui a l'esdeveniment o producte cultural descrit.\n\n"
+        "Accepta ÚNICAMENT fotografies editorials reals, cartells culturals, portades de llibres/discos o imatges promocionals sense dades personals de la firma del remitent.\n"
+        "Si CAP imatge és vàlida i lliure de firmes/dades personals, retorna `index_escollit: -1`.\n"
+        "Si n'hi ha una o més de vàlides, retorna l'índex (0, 1, 2...) de la millor a `index_escollit`."
     )
+
     contents = [prompt_foto]
     for idx, im in enumerate(mostra):
         origen = im.get("origen_web") or "correu"
@@ -1231,26 +1569,36 @@ def _triar_millor_imatge_amb_gemini(candidates, assumpte, text_referencia):
             contents,
             types.GenerateContentConfig(
                 temperature=0.0,
-                max_output_tokens=64,
+                max_output_tokens=512,
                 thinking_config=types.ThinkingConfig(thinking_budget=0),
-            )
+                response_mime_type="application/json",
+                response_schema=SCHEMA_SELECCIO_IMATGE,
+            ),
         )
-        resposta_txt = (resp.text or "").strip()
-        m = re.search(r"\b([0-9])\b", resposta_txt)
-        if m:
-            idx_triat = int(m.group(1))
-            if 0 <= idx_triat < len(mostra):
-                triada = mostra[idx_triat]
-                print(
-                    f"  [IMG SELECCIÓ IA] Model {model_v} tria índex {idx_triat}/{len(mostra)-1} "
-                    f"({triada.get('origen_web', 'correu')}): {triada.get('nom_ref', '')[:160]}"
-                )
-                return [triada]
-        print(f"  [IMG SELECCIÓ IA] Resposta no numèrica ('{resposta_txt}'), usant primera ordenada.")
-    except Exception as e:
-        print(f"  [IMG SELECCIÓ IA] Avís error visió ({e}), usant primera ordenada.")
+        dades = _parsejar_json_segur(resp.text)
+        try:
+            idx_triat = int(dades.get("index_escollit", -1))
+        except (ValueError, TypeError):
+            idx_triat = -1
 
-    return [mostra[0]]
+        rebutjades = set()
+        for item in (dades.get("imatges_rebutjades_firma_o_dades") or []):
+            try:
+                rebutjades.add(int(item))
+            except (ValueError, TypeError):
+                pass
+        motiu = (dades.get("motiu") or "").strip()
+
+        if idx_triat == -1 or idx_triat in rebutjades or not (0 <= idx_triat < len(mostra)):
+            print(f"  [IMG SEGURETAT] Model {model_v} descarta totes les candidates ({motiu or 'firma/dades personals'}). Es publicarà sense portada.")
+            return []
+
+        triada = mostra[idx_triat]
+        print(f"  [IMG SELECCIÓ IA] Model {model_v} aprova índex {idx_triat}/{len(mostra)-1} ({triada.get('origen_web', 'correu')}): {motiu[:100]}")
+        return [triada]
+    except Exception as e:
+        print(f"  [IMG SEGURETAT] Error validant imatges amb visió ({e}). Es descarten per evitar filtrar firmes (fail-closed).")
+        return []
 
 
 def _url_imatge_de_tag(tag, base_url=""):
@@ -1460,23 +1808,32 @@ def extreure_odt_i_imatges(dades_bytes):
     return "\n".join(blocs), imatges
 
 
-def extreure_imatges_html(html_body, forcar_editor=False):
+def extreure_imatges_html(html_body, forcar_editor=False, urls_firma=None):
     imatges_portada = []
     imatges_lectura = []
     if not html_body:
         return imatges_portada, imatges_lectura
+    urls_firma_set = set(urls_firma or [])
     soup = BeautifulSoup(html_body, "html.parser")
     urls_candidates = []
 
     for img_tag in soup.find_all("img"):
         u = _url_imatge_de_tag(img_tag)
         alt_text = img_tag.get("alt", "")
-        if u and (forcar_editor or not any(p in unquote(f"{u} {alt_text}").lower() for p in PARAULES_IMATGE_IGNORAR)):
+        if not u:
+            continue
+        if u in urls_firma_set or html_lib.unescape(u) in urls_firma_set or _es_nom_arxiu_firma(f"{u} {alt_text}"):
+            print(f"  [IMG FIRMA DESCARTADA] HTML: {u[:100]}")
+            continue
+        if forcar_editor or not any(p in unquote(f"{u} {alt_text}").lower() for p in PARAULES_IMATGE_IGNORAR):
             urls_candidates.append(u)
 
     for a_tag in soup.find_all("a", href=True):
         href = a_tag["href"].strip()
         if href.lower().split("?")[0].endswith(EXTENSIONS_IMATGE):
+            if _es_nom_arxiu_firma(href):
+                print(f"  [IMG FIRMA DESCARTADA] LINK HTML: {href[:100]}")
+                continue
             urls_candidates.append(href)
 
     vistes = set()
@@ -1501,12 +1858,15 @@ def extreure_imatges_html(html_body, forcar_editor=False):
     return imatges_portada, imatges_lectura
 
 
-def extreure_enllacos_utils(html_body, text_body):
+def extreure_enllacos_utils(html_body, text_body, enllacos_excloure=None):
+    excloure_set = {u.strip() for u in (enllacos_excloure or [])}
     candidates = []
     if html_body:
         soup = BeautifulSoup(html_body, "html.parser")
         for a in soup.find_all("a", href=True):
             href = a["href"].strip()
+            if href in excloure_set:
+                continue
             anchor_txt = a.get_text(" ", strip=True).lower()
             parent_txt = (a.parent.get_text(" ", strip=True).lower() if a.parent else "")
             if any(t in anchor_txt for t in TEXTOS_ENLLAC_IGNORAR):
@@ -1525,6 +1885,8 @@ def extreure_enllacos_utils(html_body, text_body):
     if text_body:
         trobades = re.findall(r"https?://[^\s<>\"'\)\]]+", text_body)
         for u in trobades:
+            if u.rstrip(".,;:)") in excloure_set:
+                continue
             low_u = u.lower()
             es_nota_profunda = any(
                 k in low_u for k in (
@@ -1684,7 +2046,12 @@ def _recollir_urls_imatge_carrusel(zona, base_url):
             if fig and fig.find("figcaption"):
                 cap = fig.find("figcaption").get_text(" ", strip=True)
             ctx = " ".join(filter(None, [alt, cap, bloc.get_text(" ", strip=True)[:220]]))
-            if u and u not in vistos and not any(p in unquote(f"{u} {alt}").lower() for p in PARAULES_IMATGE_IGNORAR):
+            if (
+                u
+                and u not in vistos
+                and not _es_nom_arxiu_firma(f"{u} {alt}")
+                and not any(p in unquote(f"{u} {alt}").lower() for p in PARAULES_IMATGE_IGNORAR)
+            ):
                 vistos.add(u)
                 candidates.append((u, ctx))
 
@@ -1692,7 +2059,11 @@ def _recollir_urls_imatge_carrusel(zona, base_url):
             m = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem.get("style", ""), re.I)
             if m and m.group(1):
                 u = urljoin(base_url, m.group(1).strip())
-                if u not in vistos and not any(p in unquote(u).lower() for p in PARAULES_IMATGE_IGNORAR):
+                if (
+                    u not in vistos
+                    and not _es_nom_arxiu_firma(u)
+                    and not any(p in unquote(u).lower() for p in PARAULES_IMATGE_IGNORAR)
+                ):
                     vistos.add(u)
                     candidates.append((u, bloc.get_text(" ", strip=True)[:220]))
 
@@ -1705,7 +2076,7 @@ def _recollir_urls_imatge_carrusel(zona, base_url):
                 or "/o/adaptive-media/" in low
                 or "/image/journal/" in u.lower()
                 or "/sites/default/files/" in low
-            ) and u not in vistos and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
+            ) and u not in vistos and not _es_nom_arxiu_firma(u) and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
                 vistos.add(u)
                 candidates.append((u, a.get_text(" ", strip=True)[:160]))
 
@@ -1727,13 +2098,23 @@ def _recollir_urls_imatge_zona(zona, base_url):
         if fig and fig.find("figcaption"):
             cap = fig.find("figcaption").get_text(" ", strip=True)
         ctx_tag = " ".join(filter(None, [alt_text, cap]))
-        if u and u not in vistos and not any(p in unquote(f"{u} {alt_text}").lower() for p in PARAULES_IMATGE_IGNORAR):
+        if (
+            u
+            and u not in vistos
+            and not _es_nom_arxiu_firma(f"{u} {alt_text}")
+            and not any(p in unquote(f"{u} {alt_text}").lower() for p in PARAULES_IMATGE_IGNORAR)
+        ):
             vistos.add(u)
             candidates.append((u, ctx_tag))
 
     for source_tag in zona.find_all("source"):
         u_s = _url_imatge_de_tag(source_tag, base_url=base_url)
-        if u_s and u_s not in vistos and not any(p in unquote(u_s).lower() for p in PARAULES_IMATGE_IGNORAR):
+        if (
+            u_s
+            and u_s not in vistos
+            and not _es_nom_arxiu_firma(u_s)
+            and not any(p in unquote(u_s).lower() for p in PARAULES_IMATGE_IGNORAR)
+        ):
             vistos.add(u_s)
             candidates.append((u_s, ""))
 
@@ -1746,7 +2127,7 @@ def _recollir_urls_imatge_zona(zona, base_url):
             or "/o/adaptive-media/" in low
             or "/image/journal/" in href.lower()
             or "/sites/default/files/" in low
-        ) and href not in vistos and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
+        ) and href not in vistos and not _es_nom_arxiu_firma(href) and not any(p in unquote(low) for p in PARAULES_IMATGE_IGNORAR):
             vistos.add(href)
             candidates.append((href, a_tag.get_text(" ", strip=True)[:120]))
 
@@ -1754,7 +2135,11 @@ def _recollir_urls_imatge_zona(zona, base_url):
         m_bg = re.search(r"url\(['\"]?(.*?)['\"]?\)", elem_bg.get("style", ""), re.IGNORECASE)
         if m_bg and m_bg.group(1):
             u_bg = urljoin(base_url, m_bg.group(1).strip())
-            if u_bg not in vistos and not any(p in unquote(u_bg).lower() for p in PARAULES_IMATGE_IGNORAR):
+            if (
+                u_bg not in vistos
+                and not _es_nom_arxiu_firma(u_bg)
+                and not any(p in unquote(u_bg).lower() for p in PARAULES_IMATGE_IGNORAR)
+            ):
                 vistos.add(u_bg)
                 candidates.append((u_bg, ""))
 
@@ -1776,7 +2161,7 @@ def _recollir_urls_liferay_html_brut(raw_html, base_url):
         u_clean = raw_u.strip().replace(" ", "%20").rstrip(");,")
         u_abs = urljoin(base_url, u_clean)
         low = unquote(u_abs).lower()
-        if any(p in low for p in PARAULES_IMATGE_IGNORAR):
+        if _es_nom_arxiu_firma(low) or any(p in low for p in PARAULES_IMATGE_IGNORAR):
             continue
         if low.split("?")[0].endswith((".pdf", ".doc", ".docx", ".zip", ".mp3", ".mp4", ".css", ".js")):
             continue
@@ -1807,10 +2192,9 @@ def llegir_enllac_nota_premsa(url):
             meta_img = soup.find("meta", attrs={prop[0]: prop[1]})
             if meta_img and meta_img.get("content"):
                 u_meta = urljoin(url, meta_img["content"].strip())
-                if not any(p in unquote(u_meta).lower() for p in PARAULES_IMATGE_IGNORAR):
+                if not _es_nom_arxiu_firma(u_meta) and not any(p in unquote(u_meta).lower() for p in PARAULES_IMATGE_IGNORAR):
                     meta_urls.append(u_meta)
 
-        # No esborram <script>, <noscript>, <form> ni [class*='header'] abans d'aïllar l'article
         for tag in soup(["nav", "footer", "aside", "dialog"]):
             tag.decompose()
         for lateral in soup.select(
@@ -1910,6 +2294,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     imatges_inline_correu = []
     imatges_lectura_adjunts = []
     imatges_lectura_inline = []
+    imatges_mime_pendents = []
 
     for part in msg.walk():
         if part.is_multipart():
@@ -2006,48 +2391,8 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_net}")
 
         elif content_type.startswith("image/") or filename_low.endswith(EXTENSIONS_IMATGE):
-            te_nom_real_foto = (
-                bool(filename)
-                and not re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low)
-                and not any(p in filename_low for p in PARAULES_IMATGE_IGNORAR)
-            )
-            es_inline_plantilla = (not te_nom_real_foto) and (
-                "inline" in disposition
-                or bool(content_id)
-                or not filename
-                or bool(re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low))
-            )
-
-            img_lec = validar_imatge(
-                payload,
-                filename,
-                mode_lectura=True,
-                es_inline_email=es_inline_plantilla and not es_editor,
-                forcar_editor=es_editor,
-            )
-            img_por = validar_imatge(
-                payload,
-                filename,
-                mode_lectura=False,
-                es_inline_email=es_inline_plantilla and not es_editor,
-                forcar_editor=es_editor,
-            )
-
-            if img_lec:
-                if es_inline_plantilla and not es_editor:
-                    imatges_lectura_inline.append(img_lec)
-                else:
-                    imatges_lectura_adjunts.append(img_lec)
-
-            if img_por:
-                if es_inline_plantilla and not es_editor:
-                    print(f"  [IMG INLINE CORREU] Detectada: '{filename or content_type}' ({img_por['ample']}x{img_por['alt']} px)")
-                    imatges_inline_correu.append(img_por)
-                else:
-                    print(f"  [IMG ADJUNT REAL] Trobada: '{filename or content_type}' ({img_por['ample']}x{img_por['alt']} px)")
-                    imatges_adjunts.append(img_por)
-            elif img_lec:
-                print(f"  [IMG LECTURA/COMUNICAT] Trobada per llegir text: '{filename or content_type}' ({img_lec['ample']}x{img_lec['alt']} px)")
+            # Es processen després de llegir tot l'HTML per poder identificar els cid: de la firma en qualsevol ordre MIME
+            imatges_mime_pendents.append((payload, filename, filename_low, content_type, disposition, content_id))
 
     cos_pla = "\n".join(text_pla).strip()
     cos_html = "\n".join(text_html).strip()
@@ -2064,10 +2409,70 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     else:
         cos_text = cos_pla or cos_de_html
 
-    # Vídeos de YouTube cercats estrictament al cos visible del correu (sense adjunts ni webs externes)
+    # Detecció de firmes dins l'HTML abans d'acceptar qualsevol imatge MIME o remota
+    cids_firma, urls_firma = _analitzar_context_imatges_html(cos_html)
+
+    for payload, filename, filename_low, content_type, disposition, content_id in imatges_mime_pendents:
+        cid_net = unquote(content_id).strip("<> ").lower()
+        if (cid_net and cid_net in cids_firma) or _es_nom_arxiu_firma(filename_low):
+            print(f"  [IMG FIRMA DESCARTADA] MIME: '{filename or cid_net or content_type}'")
+            continue
+
+        te_nom_real_foto = (
+            bool(filename)
+            and not re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low)
+            and not any(p in filename_low for p in PARAULES_IMATGE_IGNORAR)
+        )
+        es_inline_plantilla = (not te_nom_real_foto) and (
+            "inline" in disposition
+            or bool(content_id)
+            or not filename
+            or bool(re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low))
+        )
+
+        img_lec = validar_imatge(
+            payload,
+            filename,
+            mode_lectura=True,
+            es_inline_email=es_inline_plantilla and not es_editor,
+            forcar_editor=es_editor,
+        )
+        img_por = validar_imatge(
+            payload,
+            filename,
+            mode_lectura=False,
+            es_inline_email=es_inline_plantilla and not es_editor,
+            forcar_editor=es_editor,
+        )
+
+        if img_lec:
+            if es_inline_plantilla and not es_editor:
+                imatges_lectura_inline.append(img_lec)
+            else:
+                imatges_lectura_adjunts.append(img_lec)
+
+        if img_por:
+            if es_inline_plantilla and not es_editor:
+                print(f"  [IMG INLINE CORREU] Candidata pendent de validació visual: '{filename or content_type}' ({img_por['ample']}x{img_por['alt']} px)")
+                imatges_inline_correu.append(img_por)
+            else:
+                print(f"  [IMG ADJUNT REAL] Trobada: '{filename or content_type}' ({img_por['ample']}x{img_por['alt']} px)")
+                imatges_adjunts.append(img_por)
+        elif img_lec:
+            print(f"  [IMG LECTURA/COMUNICAT] Trobada per llegir text: '{filename or content_type}' ({img_lec['ample']}x{img_lec['alt']} px)")
+
+    # Vídeos de YouTube cercats estrictament al cos visible del correu
     videos_youtube = extreure_videos_youtube(cos_html, cos_text, max_candidats=3)
 
-    enllacos = extreure_enllacos_utils(cos_html, cos_text)
+    # Enllaços de descàrrega de fotos (Google Drive públic, imatges directes, etc.)
+    enllacos_fotos = extreure_enllacos_fotos_correu(cos_html, cos_text)
+    imatges_drive, urls_fotos_gestionades = (
+        _descarregar_imatges_fotos_externes(enllacos_fotos, max_imgs=4)
+        if enllacos_fotos
+        else ([], set())
+    )
+
+    enllacos = extreure_enllacos_utils(cos_html, cos_text, enllacos_excloure=urls_fotos_gestionades)
     textos_web = []
     imatges_web = []
     for u in enllacos:
@@ -2082,8 +2487,8 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
 
     imatges_html = list(imatges_inline_correu)
     imatges_lectura_html = list(imatges_lectura_inline)
-    if not imatges_adjunts and not imatges_web and cos_html:
-        imgs_h_por, imgs_h_lec = extreure_imatges_html(cos_html, forcar_editor=es_editor)
+    if not imatges_adjunts and not imatges_drive and not imatges_web and cos_html:
+        imgs_h_por, imgs_h_lec = extreure_imatges_html(cos_html, forcar_editor=es_editor, urls_firma=urls_firma)
         imatges_html.extend(imgs_h_por)
         imatges_lectura_html.extend(imgs_h_lec)
 
@@ -2101,10 +2506,11 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     )
 
     imatges_adjunts.sort(key=criteri_adjunts, reverse=True)
+    imatges_drive.sort(key=criteri_adjunts, reverse=True)
     imatges_web.sort(key=criteri_web, reverse=True)
     imatges_html.sort(key=criteri_adjunts, reverse=True)
 
-    candidates_ordenades = imatges_adjunts + imatges_web + imatges_html
+    candidates_ordenades = imatges_adjunts + imatges_drive + imatges_web + imatges_html
     uniques = []
     vistos_hash = set()
     for im in candidates_ordenades:
@@ -2112,10 +2518,8 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             vistos_hash.add(im["hash"])
             uniques.append(im)
 
-    if len(uniques) > 1:
-        imatges_finals = _triar_millor_imatge_amb_gemini(uniques[:6], assumpte, ctx_global)
-    else:
-        imatges_finals = uniques[:1]
+    # Validació visual OBLIGATÒRIA (fins i tot amb 1 sola imatge) i fail-closed contra firmes
+    imatges_finals = _triar_millor_imatge_amb_gemini(uniques[:6], assumpte, ctx_global) if uniques else []
 
     candidates_lectura = imatges_lectura_adjunts + imatges_lectura_html + imatges_web
     uniques_lectura = []
@@ -2132,7 +2536,7 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
             f"{imatges_finals[0].get('nom_ref', '')[:160]}"
         )
     else:
-        print("  [IMG] Cap imatge de portada detectada en aquest correu.")
+        print("  [IMG] Cap imatge vàlida aprovada per a portada en aquest correu.")
 
     return {
         "message_id": message_id,
@@ -2177,7 +2581,7 @@ def _construir_material_base(correu, incloure_avis_imatges=True):
     if incloure_avis_imatges and correu.get("imatges_lectura"):
         avis_imatges = (
             f"\n--- IMATGES ADJUNTES PER LLEGIR ({len(correu['imatges_lectura'])}) ---\n"
-            "ATENCIÓ: S'adjunten imatges/cartells/comunicats del correu. Llegeix-ne TOT el text visible.\n"
+            "ATENCIÓ: S'adjunten imatges/cartells/comunicats del correu. Llegeix-ne el text informatiu i ignora qualsevol firma o dada personal de contacte.\n"
         )
 
     return (
@@ -2316,7 +2720,7 @@ MODE EDICIÓ PRIORITÀRIA (`hola@salseoapp.com` — PUBLICACIÓ OBLIGATÒRIA):
 - Aquest correu prové del sistema d'edició d'UEP! Mallorca. **NO APLIQUIS CAP FILTRE DE DESCART**:
   * Estableix OBLIGATÒRIAMENT `"es_embargada": false`, `"es_noticia_cultural_mallorca": true` i `"motiu_descart": ""`.
   * Ignora el control de duplicats, el control d'embargaments i els filtres temàtics.
-- **L'EXCEPCIÓ DEL CORREU DE L'EDITOR NOMÉS SALTA FILTRES DE DESCART:** Aplica amb **EXACTAMENT LES MATEIXES NORMES** tota la TASCA 2 i tota la redacció periodística en català (sense exempcions d'idioma, estil ni estructura).
+- **L'EXCEPCIÓ DEL CORREU DE L'EDITOR NOMÉS SALTA FILTRES DE DESCART:** Aplica amb **EXACTAMENT LES MATEIXES NORMES** tota la TASCA 2 i tota la redacció periodística en català (sense exempcions d'idioma, estil, privadesa ni estructura).
 """
     else:
         bloc_filtratge = f"""
@@ -2370,15 +2774,15 @@ IDIOMA OBLIGATORI — SEMPRE EN CATALÀ:
 - Encara que el text original, l'assumpte o els adjunts estiguin escrits en **castellà** (o en un altre idioma), **HAS DE GENERAR SEMPRE** el titular, la frase clau, la metadescripció i les etiquetes **íntegrament en català natural i normatiu** (respectant únicament noms propis i títols oficials d'obres o premis).
 
 LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
-- Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta** o un fitxer adjunt. Llegeix íntegrament tot el text visible abans de classificar.
+- Sovint el text del correu és breu o buit perquè el comunicat complet, la nota de premsa o el programa d'actes es troba **dins una imatge adjunta** o un fitxer adjunt. Llegeix íntegrament tot el text visible abans de classificar (ignorant sempre firmes i dades de contacte del remitent).
 
 {bloc_filtratge}
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic **en català** de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Mai incloguis `[SPAM]` ni la paraula `spam`. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic **en català** de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Mai incloguis `[SPAM]`, la paraula `spam` ni dades de la firma del remitent. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Frase clau SEO (`"frase_clau"`):** Ha de ser concreta i vinculada al protagonista, títol o lloc real (2 a 4 paraules, p. ex. nom de l'autor/a, títol del llibre, grup o espectacle + context). **PROHIBIT** fer servir genèrics buits com *"novetats literàries"*, *"actualitat cultural"* o *"notícies culturals"*.
-- **Meta descripció:** Màxim 140 caràcters **en català** incloent la `frase_clau` (2 a 4 paraules en català).
+- **Meta descripció:** Màxim 140 caràcters **en català** incloent la `frase_clau` (2 a 4 paraules en català). Mai incloguis dades de contacte o de la firma del remitent.
 - **Categoria:** Una sola d'aquesta llista: "musica", "teatre", "exposicions", "literatura", "cinema", "cultura".
 - **Vídeos de YouTube (`"videos_youtube_valids"`):** Si apareix la secció `VÍDEOS DE YOUTUBE DETECTATS AL COS DEL CORREU`, retorna la llista d'índexs numèrics (1, 2...) dels vídeos que pertanyin realment a aquesta notícia o acte (com a màxim {MAX_VIDEOS_YOUTUBE}). Descarta vídeos genèrics de canal corporatiu, vídeos de signatura o sense relació directa amb el fet principal. Si no n'hi ha cap o cap no encaixa, retorna `[]`.
 - **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
@@ -2449,6 +2853,7 @@ REGLES ESTRICTES D'EXACTITUD, DETALL I CITES LITERALS (MOLT IMPORTANT):
 - **CITES TEXTUALS OBLIGATÒRIES:** Si el material original inclou declaracions d'autoritats, artistes o organitzadors, reprodueix-ne fragments breus **entrecomillats literalment** (`«...»`) en lloc de parafrasejar-los amb llenguatge institucional pla.
 - **ORDRE TEMÀTIC ESTRICTE:** Agrupa sempre el programa artístic, els intèrprets i l'equip tècnic/escènic dins els blocs artístics corresponents. Si hi ha presència o declaracions institucionals (batles, consellers, presidents), col·loca-les **SEMPRE en un últim subtítol `<h2>` independent** al final de la notícia, sense barrejar-hi dades de l'espectacle ni de l'equip tècnic.
 - **ZERO INVENCIONS I ZERO [SPAM]:** Utilitza EXCLUSIVAMENT dades reals de la font. Mai escriguis `[SPAM]`, `SPAM`, el nom del cap de premsa (`REMITENT_NOMES_REFERENCIA_INTERNA_NO_CITAR`), `salseoapp.com` ni la data d'enviament de l'email (`DATA_ENVIAMENT_EMAIL_IGNORAR`).
+- **PRIVADESA I SIGNATURES:** NO incloguis MAI dades de la firma del remitent del correu (nom i càrrec de la persona de comunicació o premsa, telèfons de contacte, adreça postal del remitent ni correu electrònic).
 
 TRACTAMENT I ESTIL PERIODÍSTIC:
 - **Piràmide invertida i 5W:** El primer paràgraf (lead) respon directament Qui, Què, Quan (data i hora exactes si consten), On i Per què.
