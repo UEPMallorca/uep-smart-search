@@ -2830,8 +2830,11 @@ TASCA 1 — FILTRATGE D'ACTES CULTURALS, LLENGUA CATALANA, COMUNICATS I NOVETATS
 5) ESDEVENIMENTS, PREMIS I FITES CULTURALS DE MÀXIMA RELLEVÀNCIA ESTATAL O INTERNACIONAL (SÍ QUE S'ACCEPTEN encara que no hi hagi protagonistes de Mallorca):
    - Únicament grans premis i gales culturals de primer ordre (Premis Goya, Premis Max de Teatre, Premis Feroz, Premis Gaudí, Premis Ondas, Premis Nacionales de Cultura / Literatura / Música / Arts Plàstiques, Premi Cervantes, Premi Planeta, Premi d'Honor de les Lletres Catalanes).
    - Grans festivals o cites culturals de primer nivell (Festival de Sant Sebastià, Festival de Màlaga, Festival de Sitges, Festival de Teatre Clàssic d'Almagro, Festival de Mérida, ARCOmadrid).
-6) NOVETATS CULTURALS I LLANÇAMENTS EDITORIALS ACCESSIBLES DES DE MALLORCA:
-   - Publicació o llançament de **llibres concrets** amb títol, autoria i informació editorial (`"literatura"`), estrenes de cinema/plataformes (`"cinema"`) o llançaments musicals (`"musica"`).
+6) **NOVETATS EDITORIALS I LLANÇAMENTS DE LLIBRES, CINEMA I MÚSICA (INTERÈS CULTURAL GENERAL — SENSE REQUISIT DE VINCULACIÓ AMB MALLORCA):**
+   - **LLIBRES (ACCEPTAR I PUBLICAR SEMPRE):** S'accepta i es publica **OBLIGATÒRIAMENT** (`"es_noticia_cultural_mallorca": true`, categoria `"literatura"`) qualsevol nota de premsa sobre la publicació, llançament, reedició o traducció d'un **llibre concret** (novel·la, assaig, poesia, còmic, biografia, divulgació o àlbum il·lustrat) amb títol, autoria i informació editorial, **ENCARA QUE l'autor/a, l'editorial o la temàtica NO tinguin cap vinculació ni referència a Mallorca** (àmbit català, estatal o internacional).
+   - **PROHIBIT descartar un llançament de llibre concret** al·legant «sense vincle directe amb Mallorca» ni etiquetant-lo com a «promoció comercial»: els llibres es publiquen a UEP! Mallorca per interès general.
+   - També s'accepten estrenes de cinema/plataformes (`"cinema"`) i llançaments musicals o discogràfics (`"musica"`) accessibles des de Mallorca, encara que no tinguin protagonistes locals.
+   - **NOTA SOBRE EL CAMP JSON:** Encara que el camp es digui `"es_noticia_cultural_mallorca"`, marca'l **SEMPRE com a `true`** per a tots els casos vàlids d'aquest punt 6 i del punt 5.
 
 CONTROL ESTRICTE DE DUPLICATS VS. ACTUALITZACIONS I NOVES ACCIONS (MOLT IMPORTANT):
 Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallorca:
@@ -2845,10 +2848,11 @@ Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És només una convocatòria de premsa, roda de premsa o tràmit administratiu de paradistes/bases sense projecte cultural públic.
 - És un concurs escolar, local o autonòmic d'altres comunitats sense cap participant ni guanyador de Mallorca.
 - És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
-- És una **promoció comercial, sorteig, rifa, descompte o concurs per a clients o compradors**.
+- És una **promoció comercial, sorteig, rifa, descompte, concurs per a clients o una simple felicitació genèrica de festes/Nadal** sense un llançament cultural concret (una nota de premsa sobre la publicació d'un llibre concret NO és promoció comercial i s'ha d'acceptar sempre).
 - Tracta de política partidista **aliena a la cultura i a la llengua catalana** (baralles internes de partits, urbanisme, trànsit, pressupostos generals, successos, esports o economia sense relació amb la cultura ni amb el català).
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
 - No conté informació llegible ni al text ni a cap imatge/PDF adjunt.
+- **RECORDATORI FINAL:** No descartis MAI una nota de premsa d'un llibre concret (punt 6) per manca de vinculació amb Mallorca.
 """
 
     prompt_fase1 = f"""
