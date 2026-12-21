@@ -1,6 +1,7 @@
 import os
 import re
 import io
+import base64
 import json
 import time
 import shutil
@@ -199,7 +200,7 @@ DOMINIS_ENLLAC_IGNORAR = (
     "instagram.com", "facebook.com", "twitter.com", "x.com", "youtube.com",
     "youtu.be", "youtube-nocookie.com", "tiktok.com", "linkedin.com", "whatsapp.com", "t.me",
     "maps.google", "goo.gl", "google.com/maps", "mailchimp.com", "list-manage.com",
-    "images.acblnk.com", "viewstripo.email", "stripo.email",
+    "images.acblnk.com", "viewstripo.email", "stripo.email", "avast.com",
     "aepd.es", "boe.es", "w3.org", "schemas.microsoft.com",
     "eadministracio.cat",
     "salseoapp.com", "uepmallorca.app",
@@ -217,11 +218,12 @@ DOMINIS_CORREU_GENERIC = (
 )
 
 PARAULES_ENLLAC_IGNORAR = (
-    "unsubscribe", "baixa", "baja", "privacidad", "privacitat", "privacy",
+    "unsubscribe", "baixa", "baja", "privacidad", "privacitat", "privadesa", "privacy",
     "cookies", "aviso-legal", "avis-legal", "legal", "gestionar-suscripcion",
     "proteccion-datos", "proteccio-dades", "webversion", "view-email",
     "ver-online", "browser", "mirror", "preferencias", "suscripcion",
-    "seu-electronica", "sede-electronica", "/newform/", "/profile/"
+    "seu-electronica", "sede-electronica", "/newform/", "/profile/",
+    "wp-admin/admin-ajax.php"
 )
 
 RUTES_INDEX_GENERIQUES = {
@@ -233,7 +235,7 @@ RUTES_INDEX_GENERIQUES = {
 TEXTOS_ENLLAC_IGNORAR = (
     "haz clic aquí", "clic aquí", "fes clic aquí", "ver en el navegador",
     "veure al navegador", "versión web", "versió web", "darse de baja",
-    "donar-se de baixa", "política de privacidad", "aviso legal"
+    "donar-se de baixa", "política de privacidad", "política de privadesa", "aviso legal"
 )
 
 TEXTOS_ENLLAC_PRIORITARIS = (
@@ -245,7 +247,7 @@ TEXTOS_ENLLAC_PRIORITARIS = (
 
 PARAULES_IMATGE_IGNORAR = (
     "logo", "icon", "icono", "favicon", "facebook", "instagram", "twitter", "youtube",
-    "linkedin", "whatsapp", "pixel", "track", "spacer", "signature", "signatura", "firma",
+    "linkedin", "whatsapp", "pixel", "track", "spacer",
     "footer", "header", "capcalera", "cabecera", "pie-de-pagina", "peu-de-pagina",
     "escudo", "escut", "banner", "franja", "separador", "divider", "bullet",
     "fletxa", "flecha", "arrow", "marca-consell", "marca_consell", "cunya", "cunyalila",
@@ -257,19 +259,19 @@ PARAULES_IMATGE_IGNORAR = (
 )
 
 PATRO_FIRMA_NOM_ARXIU = re.compile(
-    r"(?:signatura|signature|outlook[-_]|vcard|mail[-_]sig|email[-_]sig|"
+    r"(?:outlook[-_]|vcard|mail[-_]sig|email[-_]sig|"
     r"pie[-_]de[-_]pagina|peu[-_]de[-_]pagina|footer|"
     r"tarjeta[-_\s]*visita|targeta[-_\s]*visita|business[-_\s]*card|contact[-_\s]*card)",
     re.IGNORECASE,
 )
 
 PATRO_FIRMA_PARAULA = re.compile(
-    r"(?:^|[_\-\s/])(?:mi[_\-\s]?)?firma(?:$|[_\-\s/.])",
+    r"(?:^|[_\-\s/])(?:mi[_\-\s]?)?(?:firma|signatura|signature)(?:$|[_\-\s/.])",
     re.IGNORECASE,
 )
 
 PATRO_EXCEPCIO_FIRMA_CULTURAL = re.compile(
-    r"(?:llibre|libro|ejemplar|exemplar|autor|autores|disc|disco|contract|acord|conveni|manifest)",
+    r"(?:llibre|libro|ejemplar|exemplar|autor|autores|disc|disco|contract|acord|conveni|manifest|pacte|protocol|acta|premi|medalla|homenatge)",
     re.IGNORECASE,
 )
 
@@ -314,7 +316,12 @@ PATRO_DRUPAL_STYLE_IMG = re.compile(
     re.IGNORECASE,
 )
 
-EXTENSIONS_IMATGE = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+PATRO_ADAPTIVE_MEDIA_ID = re.compile(
+    r"/o/adaptive-media/image/(\d+)/([^/]+)/",
+    re.IGNORECASE,
+)
+
+EXTENSIONS_IMATGE = (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
 EXTENSIONS_NO_IMATGE = (
     ".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".csv",
     ".xls", ".xlsx", ".ppt", ".pptx", ".zip", ".rar", ".7z",
@@ -505,6 +512,25 @@ def _es_url_index_generic(url):
         return False
     except Exception:
         return False
+
+
+def _desembolicar_url_newsletter(url):
+    """Extreu la URL real de links codificats en Base64 (p. ex. The Newsletter Plugin de la UIB: ?action=tnptr&nltr=...)."""
+    try:
+        parsed = urlparse(url)
+        qs = parse_qs(parsed.query)
+        nltr = (qs.get("nltr") or [""])[0].strip()
+        if nltr:
+            pad = "=" * (-len(nltr) % 4)
+            decoded = base64.b64decode(nltr + pad).decode("utf-8", errors="ignore")
+            m = re.search(r"(https?://[^;\s\"'<>]+)", decoded)
+            if m:
+                desti = m.group(1).strip()
+                if "wp-admin/admin-ajax.php" not in desti.lower():
+                    return desti
+    except Exception:
+        pass
+    return url
 
 
 def _parsejar_json_segur(text_resposta):
@@ -745,7 +771,6 @@ def connectar_imap_segur(wp_timeout_conn=False):
             if intent < max_intents - 1:
                 time.sleep(5)
 
-    # Si 443 i 993 comparteixen IP i ja han esgotat el temps, 143 habitualment també cau
     if not mateixa_ip:
         try:
             print("  Provant connexió alternativa IMAP STARTTLS (port 143)...")
@@ -1520,6 +1545,52 @@ def _conte_multiples_noticies(tag):
     return False
 
 
+def _qualitat_adaptive_media(variant):
+    v = (variant or "").lower()
+    if "molt-gran" in v or "original" in v or "2000" in v:
+        return 6
+    if "gran" in v or "large" in v or "1200" in v:
+        return 5
+    if "preview-1000" in v or "1000" in v:
+        return 4
+    if "mitjana" in v or "medium" in v or "800" in v:
+        return 3
+    if "petita" in v or "small" in v or "480" in v:
+        return 2
+    if "thumb" in v or "300" in v:
+        return 1
+    return 3
+
+
+def _deduplicar_cua_imatges_web(cua_imatges):
+    """Agrupa variants Liferay /o/adaptive-media/image/<ID>/<mida>/ i conserva només la resolució més alta."""
+    millors_am = {}
+    ordre_final = []
+    pos_am = {}
+
+    for item in cua_imatges:
+        u_cand, prio, origen, ctx = item
+        m = PATRO_ADAPTIVE_MEDIA_ID.search(u_cand)
+        if not m:
+            ordre_final.append(item)
+            continue
+        am_id = m.group(1)
+        qual = _qualitat_adaptive_media(m.group(2))
+        clau_rank = (prio, -qual)
+        if am_id not in millors_am:
+            millors_am[am_id] = (clau_rank, item)
+            pos_am[am_id] = len(ordre_final)
+            ordre_final.append(item)
+        else:
+            rank_prev, _ = millors_am[am_id]
+            if clau_rank < rank_prev:
+                millors_am[am_id] = (clau_rank, item)
+                ordre_final[pos_am[am_id]] = item
+
+    ordre_final.sort(key=lambda x: x[1])
+    return ordre_final
+
+
 def _puntuar_imatge_per_context(img_dict, text_context=""):
     puntuacio = 0.0
     if img_dict.get("nativa_horitzontal"):
@@ -1891,6 +1962,28 @@ def extreure_odt_i_imatges(dades_bytes):
     return "\n".join(blocs), imatges
 
 
+def extreure_imatges_zip(dades_bytes, max_imgs=6):
+    imatges = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(dades_bytes)) as zf:
+            for nom in zf.namelist():
+                if len(imatges) >= max_imgs:
+                    break
+                if nom.endswith("/") or "__MACOSX" in nom:
+                    continue
+                nom_base = os.path.basename(nom)
+                if not nom_base or nom_base.startswith("."):
+                    continue
+                if not nom_base.lower().endswith(EXTENSIONS_IMATGE):
+                    continue
+                img_ok = validar_imatge(zf.read(nom), nom_base)
+                if img_ok:
+                    imatges.append(img_ok)
+    except Exception as e:
+        print(f"Avís extraient imatges ZIP: {e}")
+    return imatges
+
+
 def extreure_imatges_html(html_body, forcar_editor=False, urls_firma=None):
     imatges_portada = []
     imatges_lectura = []
@@ -1955,29 +2048,32 @@ def extreure_enllacos_utils(html_body, text_body, enllacos_excloure=None):
             if any(t in anchor_txt for t in TEXTOS_ENLLAC_IGNORAR):
                 continue
             if href.startswith(("http://", "https://")):
-                low_href = href.lower()
+                href_final = _desembolicar_url_newsletter(href)
+                low_href = href_final.lower()
                 es_nota_profunda = any(
                     k in low_href for k in (
                         "/content/", "assetentryid", "/noticia", "/noticies",
-                        "/actualitat", "/nota-premsa", "/cultura/", "/node/"
+                        "/actualitat", "/nota-premsa", "/cultura/", "/node/", "/w/"
                     )
                 )
                 es_prioritari = any(t in f"{anchor_txt} {parent_txt[:120]}" for t in TEXTOS_ENLLAC_PRIORITARIS)
                 prioritat = 0 if es_nota_profunda else (1 if es_prioritari else 2)
-                candidates.append((prioritat, href))
+                candidates.append((prioritat, href_final))
     if text_body:
         trobades = re.findall(r"https?://[^\s<>\"'\)\]]+", text_body)
         for u in trobades:
-            if u.rstrip(".,;:)") in excloure_set:
+            u_raw = u.rstrip(".,;:)")
+            if u_raw in excloure_set:
                 continue
-            low_u = u.lower()
+            u_final = _desembolicar_url_newsletter(u_raw)
+            low_u = u_final.lower()
             es_nota_profunda = any(
                 k in low_u for k in (
                     "/content/", "assetentryid", "/noticia", "/noticies",
-                    "/actualitat", "/nota-premsa", "/cultura/", "/node/"
+                    "/actualitat", "/nota-premsa", "/cultura/", "/node/", "/w/"
                 )
             )
-            candidates.append((0 if es_nota_profunda else 3, u))
+            candidates.append((0 if es_nota_profunda else 3, u_final))
 
     candidates.sort(key=lambda x: x[0])
 
@@ -2011,17 +2107,19 @@ def _localitzar_contenidor_article(soup, url):
         if portlet and len(portlet.get_text(strip=True)) > 100:
             arrel = portlet
             en_portlet = True
+    portlet_ref = arrel if en_portlet else None
 
-    # 2) Cerca per p_r_p_assetEntryId dins el portlet
+    # 2) Cerca per p_r_p_assetEntryId dins el portlet (prioritzant asset-full-content abans que asset-content)
     if asset_id:
         anchor = arrel.find(id=asset_id) or arrel.find(id=re.compile(rf"_{re.escape(asset_id)}$"))
         if anchor:
-            p_asset = anchor.find_parent(class_=re.compile(r"asset-full-content|journal-content-article|asset-content"))
-            if p_asset and not _conte_multiples_noticies(p_asset):
-                return p_asset, True, f"asset_id:{asset_id} (portlet={en_portlet})"
+            for cls_pat in (r"asset-full-content", r"journal-content-article", r"asset-content"):
+                p_asset = anchor.find_parent(class_=re.compile(cls_pat))
+                if p_asset and not _conte_multiples_noticies(p_asset):
+                    return p_asset, True, f"asset_id:{asset_id} ({cls_pat}, portlet={en_portlet})", portlet_ref
             p_portlet = anchor.find_parent(class_=re.compile(r"portlet-body"))
             if p_portlet and len(p_portlet.select(".asset-full-content")) <= 1 and not _conte_multiples_noticies(p_portlet):
-                return p_portlet, True, f"asset_id_portlet:{asset_id}"
+                return p_portlet, True, f"asset_id_portlet:{asset_id}", portlet_ref
 
     # 3) Cerca del titular que coincideixi amb el slug de l'URL i puja fins a incloure el seu carrusel
     if len(tokens_slug) >= 3:
@@ -2041,9 +2139,10 @@ def _localitzar_contenidor_article(soup, url):
                 millor_titol = tag_t
 
         if millor_titol:
-            p_direct = millor_titol.find_parent(class_=re.compile(r"asset-full-content|journal-content-article|asset-content"))
-            if p_direct and not _conte_multiples_noticies(p_direct):
-                return p_direct, True, f"slug_heading:{millor_titol.name} (portlet={en_portlet})"
+            for cls_pat in (r"asset-full-content", r"journal-content-article", r"asset-content"):
+                p_direct = millor_titol.find_parent(class_=re.compile(cls_pat))
+                if p_direct and not _conte_multiples_noticies(p_direct):
+                    return p_direct, True, f"slug_heading:{millor_titol.name} ({cls_pat}, portlet={en_portlet})", portlet_ref
 
             actual = millor_titol.parent
             millor_ancestor = None
@@ -2058,14 +2157,14 @@ def _localitzar_contenidor_article(soup, url):
                     or re.search(r"background-image|/documents/|/o/adaptive-media/|/image/journal/", str(actual), re.I)
                 )
                 if te_text and te_img:
-                    return actual, True, f"slug_ancestor:{actual.name} (portlet={en_portlet})"
+                    return actual, True, f"slug_ancestor:{actual.name} (portlet={en_portlet})", portlet_ref
                 if te_text and millor_ancestor is None:
                     millor_ancestor = actual
                 if en_portlet and actual is arrel:
                     break
                 actual = actual.parent
             if millor_ancestor is not None:
-                return millor_ancestor, True, f"slug_ancestor_text:{millor_ancestor.name}"
+                return millor_ancestor, True, f"slug_ancestor_text:{millor_ancestor.name}", portlet_ref
 
     # 4) Blocs Liferay generals dins arrel
     blocs_liferay = arrel.select(".asset-full-content, .journal-content-article")
@@ -2080,10 +2179,10 @@ def _localitzar_contenidor_article(soup, url):
                 scored.append((hits, len(txt_b), b))
         if scored:
             scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-            return scored[0][2], True, f"liferay_match:hits={scored[0][0]} (portlet={en_portlet})"
+            return scored[0][2], True, f"liferay_match:hits={scored[0][0]} (portlet={en_portlet})", portlet_ref
 
     if en_portlet:
-        return arrel, (not _conte_multiples_noticies(arrel)), f"portlet_instance:{instance_id}"
+        return arrel, (not _conte_multiples_noticies(arrel)), f"portlet_instance:{instance_id}", arrel
 
     # 5) Selectors estàndard d'altres webs
     for selector, estricte in (
@@ -2093,9 +2192,9 @@ def _localitzar_contenidor_article(soup, url):
     ):
         bloc = soup.select_one(selector)
         if bloc and len(bloc.get_text(strip=True)) > 140 and (not estricte or not _conte_multiples_noticies(bloc)):
-            return bloc, estricte, f"selector:{selector}"
+            return bloc, estricte, f"selector:{selector}", None
 
-    return soup.body or soup, False, "fallback:body"
+    return soup.body or soup, False, "fallback:body", None
 
 
 def _recollir_urls_imatge_carrusel(zona, base_url):
@@ -2290,7 +2389,7 @@ def llegir_enllac_nota_premsa(url):
         ):
             lateral.decompose()
 
-        contenidor, es_estricte, debug_cont = _localitzar_contenidor_article(soup, url)
+        contenidor, es_estricte, debug_cont, portlet_arrel = _localitzar_contenidor_article(soup, url)
         print(f"  [CONTENIDOR WEB] {debug_cont} | estricte={es_estricte} | group_id={group_id_url or '-'}")
 
         raw_contenidor_html = str(contenidor)
@@ -2314,17 +2413,27 @@ def llegir_enllac_nota_premsa(url):
         for u, ctx_i in _recollir_urls_imatge_zona(contenidor, url):
             _afegir_cua(u, 1, "ARTICLE", ctx_i)
 
-        for u, ctx_i in _recollir_urls_liferay_html_brut(raw_contenidor_html, url)[:16]:
+        for u, ctx_i in _recollir_urls_liferay_html_brut(raw_contenidor_html, url)[:20]:
             _afegir_cua(u, 2, "LIFERAY_RAW", ctx_i)
 
-        if not cua_imatges:
-            for u, ctx_i in _recollir_urls_imatge_zona(soup.body or soup, url):
-                _afegir_cua(u, 3, "BODY_FALLBACK", ctx_i)
+        # Si el contenidor d'article (p. ex. .asset-content) no tenia imatges, cerca dins el portlet Liferay complet abans de saltar al body
+        if not cua_imatges and portlet_arrel is not None and portlet_arrel is not contenidor:
+            for u, ctx_i in _recollir_urls_imatge_carrusel(portlet_arrel, url):
+                _afegir_cua(u, 2, "PORTLET_CARRUSEL", ctx_i)
+            for u, ctx_i in _recollir_urls_imatge_zona(portlet_arrel, url):
+                _afegir_cua(u, 2, "PORTLET_ARTICLE", ctx_i)
+            for u, ctx_i in _recollir_urls_liferay_html_brut(str(portlet_arrel), url)[:20]:
+                _afegir_cua(u, 3, "PORTLET_RAW", ctx_i)
 
+        # Prioritzam og:image / twitter:image ABANS que el fallback genèric del body
         for u_meta in meta_urls:
-            _afegir_cua(u_meta, 4, "META", "")
+            _afegir_cua(u_meta, 3, "META", "")
 
-        cua_imatges.sort(key=lambda x: x[1])
+        if not any(item[1] <= 2 for item in cua_imatges):
+            for u, ctx_i in _recollir_urls_imatge_zona(soup.body or soup, url):
+                _afegir_cua(u, 5, "BODY_FALLBACK", ctx_i)
+
+        cua_imatges = _deduplicar_cua_imatges_web(cua_imatges)
 
         imatges_web = []
         vistos_hash = set()
@@ -2475,6 +2584,12 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
                 adjunts_raw.append(txt_html_net)
                 adjunts_text.append(f"--- ADJUNT HTML ({filename or 'document.html'}) ---\n{txt_html_net}")
 
+        elif content_type in ("application/zip", "application/x-zip-compressed") or filename_low.endswith(".zip"):
+            imgs_zip = extreure_imatges_zip(payload, max_imgs=6)
+            if imgs_zip:
+                print(f"  [ADJUNT ZIP] Extretes {len(imgs_zip)} imatge/s de '{filename or 'fotos.zip'}'")
+                imatges_adjunts.extend(imgs_zip)
+
         elif content_type.startswith("image/") or filename_low.endswith(EXTENSIONS_IMATGE):
             imatges_mime_pendents.append((payload, filename, filename_low, content_type, disposition, content_id))
 
@@ -2498,20 +2613,25 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
 
     for payload, filename, filename_low, content_type, disposition, content_id in imatges_mime_pendents:
         cid_net = unquote(content_id).strip("<> ").lower()
-        if (cid_net and cid_net in cids_firma) or _es_nom_arxiu_firma(filename_low):
+        te_nom_real_foto = (
+            bool(filename)
+            and not re.match(r"^image\d*\.(png|jpe?g|gif|webp)$", filename_low)
+            and not any(p in filename_low for p in PARAULES_IMATGE_IGNORAR)
+        )
+        es_adjunt_explicit = ("attachment" in disposition) and te_nom_real_foto
+
+        if _es_nom_arxiu_firma(filename_low):
+            print(f"  [IMG FIRMA DESCARTADA] MIME: '{filename or cid_net or content_type}'")
+            continue
+        if (cid_net and cid_net in cids_firma) and not es_adjunt_explicit:
             print(f"  [IMG FIRMA DESCARTADA] MIME: '{filename or cid_net or content_type}'")
             continue
 
-        te_nom_real_foto = (
-            bool(filename)
-            and not re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low)
-            and not any(p in filename_low for p in PARAULES_IMATGE_IGNORAR)
-        )
         es_inline_plantilla = (not te_nom_real_foto) and (
             "inline" in disposition
             or bool(content_id)
             or not filename
-            or bool(re.match(r"^image\d+\.(png|jpe?g|gif|webp)$", filename_low))
+            or bool(re.match(r"^image\d*\.(png|jpe?g|gif|webp)$", filename_low))
         )
 
         img_lec = validar_imatge(
