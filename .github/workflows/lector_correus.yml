@@ -1,9 +1,6 @@
 name: Lector de Correus UEP! Mallorca
 
 on:
-  schedule:
-    # Horari d'hivern a Mallorca (UTC+1): 08:13 a 15:13 cada hora + 17:13, 19:13, 21:13 i 22:13
-    - cron: '13 7-14,16,18,20,21 * * *'
   workflow_dispatch:
 
 permissions:
@@ -61,7 +58,7 @@ jobs:
 
           wp_ok = False
           try:
-              with socket.create_connection(("uepmallorca.app", 443), timeout=8):
+              with socket.create_connection(("uepmallorca.app", 443), timeout=15):
                   wp_ok = True
                   print("OK   WP:443")
           except Exception as e:
@@ -71,7 +68,7 @@ jobs:
           if imap_host:
               imap_ok = False
               try:
-                  with socket.create_connection((imap_host, 993), timeout=8):
+                  with socket.create_connection((imap_host, 993), timeout=15):
                       imap_ok = True
                       print("OK   IMAP:993")
               except Exception as e:
@@ -121,6 +118,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Esperar 45 segons abans del 2n intent
+        run: sleep 45
+
       - name: Registrar IP del 2n runner i comprovar ports
         id: check_net2
         env:
@@ -137,7 +137,7 @@ jobs:
 
           wp_ok = False
           try:
-              with socket.create_connection(("uepmallorca.app", 443), timeout=8):
+              with socket.create_connection(("uepmallorca.app", 443), timeout=15):
                   wp_ok = True
                   print("OK   WP:443")
           except Exception as e:
@@ -147,7 +147,7 @@ jobs:
           if imap_host:
               imap_ok = False
               try:
-                  with socket.create_connection((imap_host, 993), timeout=8):
+                  with socket.create_connection((imap_host, 993), timeout=15):
                       imap_ok = True
                       print("OK   IMAP:993")
               except Exception as e:
