@@ -15,6 +15,7 @@ import imaplib
 import email
 import unicodedata
 import xml.etree.ElementTree as ET
+from difflib import SequenceMatcher
 from email.header import decode_header
 from email.utils import parseaddr
 from urllib.parse import urljoin, urlparse, parse_qs, parse_qsl, urlencode, urlunparse, unquote
@@ -39,6 +40,11 @@ IGNORAR_REGISTRE = os.environ.get("IGNORAR_REGISTRE", "false").lower() == "true"
 MAX_MIDA_IMATGE_PX = 1200
 MAX_MIDA_IMATGE_LECTURA_PX = 1600
 MAX_VIDEOS_YOUTUBE = 2
+
+# Control antiduplicats determinista
+MIN_CHARS_HUELLA_DUPLICAT = 120
+LLINDAR_SIMILITUD_TEXT_TANDA = 0.90
+LLINDAR_SIMILITUD_TITOL_WP = 0.82
 
 # Remitents verificats del sistema d'edició (no es descarten mai, però sempre es redacten sota les mateixes normes en català)
 CORREUS_EDITOR = ("hola@salseoapp.com",)
@@ -321,6 +327,24 @@ PATRO_ADAPTIVE_MEDIA_ID = re.compile(
     re.IGNORECASE,
 )
 
+PATRO_ASSUMPTE_CORRECCIO = re.compile(
+    r"\b(?:"
+    r"corregit|corregida|corregido|"
+    r"rectificaci[oó]n?|fe\s+de\s+erratas?|errat(?:a|es|as)|esmena|"
+    r"nou\s+cartell|cartell\s+nou|nuevo\s+cartel|"
+    r"actualitzat|actualitzada|actualizado|actualizada"
+    r")\b",
+    re.IGNORECASE,
+)
+
+STOPWORDS_TITOL_DUPLICAT = {
+    "amb", "per", "dels", "les", "del", "una", "uns", "unes", "que", "mes",
+    "sobre", "entre", "des", "com", "los", "las", "con", "por", "para",
+    "palma", "mallorca", "concert", "teatre", "exposicio", "auditorium",
+    "principal", "trui", "caixaforum", "cultura", "cultural", "presenta",
+    "nou", "nova", "nous", "noves", "llibre", "obra", "novetat", "estrena",
+}
+
 EXTENSIONS_IMATGE = (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
 EXTENSIONS_NO_IMATGE = (
     ".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".csv",
@@ -458,6 +482,93 @@ def _normalitzar_sense_accents(text):
         return ""
     nfkd = unicodedata.normalize("NFKD", text.lower())
     return "".join(c for c in nfkd if not unicodedata.combining(c)).strip()
+
+
+def es_assumpte_correccio(assumpte):
+    """Detecta reenviaments amb correccions reals (p. ex. cartell corregit o rectificació)."""
+    return bool(PATRO_ASSUMPTE_CORRECCIO.search(assumpte or ""))
+
+
+def _normalitzar_text_duplicat(text):
+    net = netejar_etiqueta_spam(text or "")
+    net = re.sub(r"https?://\S+", " ", net)
+    net = _normalitzar_sense_accents(net)
+    net = re.sub(r"[^a-z0-9]+", " ", net)
+    return re.sub(r"\s+", " ", net).strip()
+
+
+def calcular_huella_contingut(*blocs_text):
+    """Retorna (sha256, text_normalitzat) si el contingut supera el mínim de longitud; si no, ('', '')."""
+    unit = "\n".join(b for b in blocs_text if b and str(b).strip())
+    norm = _normalitzar_text_duplicat(unit)
+    if len(norm) < MIN_CHARS_HUELLA_DUPLICAT:
+        return "", ""
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+    return digest, norm
+
+
+def _es_text_quasi_duplicat(text_norm, textos_vistos_tanda, llindar=LLINDAR_SIMILITUD_TEXT_TANDA):
+    if not text_norm or not textos_vistos_tanda:
+        return False
+    mostra_nova = text_norm[:2500]
+    len_nova = len(mostra_nova)
+    for prev in textos_vistos_tanda:
+        mostra_prev = prev[:2500]
+        len_prev = len(mostra_prev)
+        if not len_prev:
+            continue
+        if min(len_nova, len_prev) / float(max(len_nova, len_prev)) < (llindar - 0.08):
+            continue
+        if SequenceMatcher(None, mostra_nova, mostra_prev).ratio() >= llindar:
+            return True
+    return False
+
+
+def _titol_duplicat_en_wp(titol_nou, entrades_wp, dies_marge=DIES_ENRERE_CORREUS, llindar=LLINDAR_SIMILITUD_TITOL_WP):
+    """Comprova si el titular generat coincideix o és quasi idèntic a una entrada recent de WordPress."""
+    nou_norm = _normalitzar_text_duplicat(titol_nou)
+    if len(nou_norm) < 15:
+        return False, ""
+
+    tokens_nous = {
+        w for w in nou_norm.split()
+        if len(w) >= 3 and w not in STOPWORDS_TITOL_DUPLICAT
+    }
+    data_limit = (datetime.now() - timedelta(days=dies_marge)).date()
+
+    for ent in (entrades_wp or []):
+        m_data = re.match(r"^\[(\d{4}-\d{2}-\d{2})\]\s*(.*)$", ent.strip())
+        if m_data:
+            try:
+                data_ent = datetime.strptime(m_data.group(1), "%Y-%m-%d").date()
+                if data_ent < data_limit:
+                    continue
+            except Exception:
+                pass
+            resta = m_data.group(2)
+        else:
+            resta = ent.strip()
+
+        titol_ent_brut = resta.split(" — ")[0].strip()
+        ent_norm = _normalitzar_text_duplicat(titol_ent_brut)
+        if not ent_norm:
+            continue
+
+        if nou_norm == ent_norm:
+            return True, titol_ent_brut
+
+        ratio = SequenceMatcher(None, nou_norm, ent_norm).ratio()
+        if ratio >= llindar:
+            tokens_ent = {
+                w for w in ent_norm.split()
+                if len(w) >= 3 and w not in STOPWORDS_TITOL_DUPLICAT
+            }
+            if tokens_nous and tokens_ent:
+                jaccard = len(tokens_nous & tokens_ent) / float(len(tokens_nous | tokens_ent))
+                if jaccard >= 0.65:
+                    return True, titol_ent_brut
+
+    return False, ""
 
 
 def netejar_etiqueta_spam(text):
@@ -859,7 +970,7 @@ def carregar_registre_processats():
 
 def desar_registre_processats(llista_ids):
     with open(FITXER_REGISTRE, "w", encoding="utf-8") as f:
-        json.dump(llista_ids[-600:], f, ensure_ascii=False, indent=2)
+        json.dump(llista_ids[-1200:], f, ensure_ascii=False, indent=2)
 
 
 def obtenir_entrades_recents_wp():
@@ -2462,7 +2573,7 @@ def llegir_enllac_nota_premsa(url):
         return "", []
 
 
-def parsejar_correu(raw_bytes, forcar_editor=False):
+def parsejar_correu(raw_bytes, forcar_editor=False, hashes_processats=None, textos_processats_tanda=None):
     if isinstance(raw_bytes, str):
         raw_bytes = raw_bytes.encode("utf-8", errors="replace")
     msg = email.message_from_bytes(raw_bytes)
@@ -2608,6 +2719,37 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
     else:
         cos_text = cos_pla or cos_de_html
 
+    # Control ràpid antiduplicats per contingut (abans de llegir enllaços externs o cridar Gemini Vision)
+    huella_contingut, text_norm_duplicat = calcular_huella_contingut(cos_text, "\n\n".join(adjunts_raw))
+    es_correccio = es_assumpte_correccio(assumpte)
+    if not es_editor and not es_correccio and huella_contingut:
+        clau_hash = f"HASH_TEXT:{huella_contingut}"
+        ja_registrat = bool(hashes_processats and clau_hash in hashes_processats)
+        quasi_identic = _es_text_quasi_duplicat(text_norm_duplicat, textos_processats_tanda)
+        if ja_registrat or quasi_identic:
+            motiu_dup = "huella exacta ja registrada" if ja_registrat else "text quasi idèntic en aquesta tanda"
+            print(f"  -> [DUPLICAT CONTINGUT] Ometent correu duplicat ({motiu_dup}, hash {huella_contingut[:12]}).")
+            return {
+                "message_id": message_id,
+                "assumpte": assumpte,
+                "remitent": remitent,
+                "es_editor": es_editor,
+                "web_remitent": web_remitent,
+                "data": data_str,
+                "cos_text": cos_text[:8000],
+                "adjunts_raw": "\n\n".join(adjunts_raw),
+                "adjunts_text": "\n\n".join(adjunts_text),
+                "textos_web": "",
+                "enllacos": [],
+                "videos_youtube": [],
+                "imatges": [],
+                "imatges_lectura": [],
+                "pdfs_escanejats": [],
+                "duplicat_contingut": True,
+                "huella_contingut": huella_contingut,
+                "text_norm_duplicat": text_norm_duplicat,
+            }
+
     # Detecció de firmes dins l'HTML abans d'acceptar qualsevol imatge MIME o remota
     cids_firma, urls_firma = _analitzar_context_imatges_html(cos_html)
 
@@ -2689,6 +2831,38 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         if imgs_web:
             imatges_web.extend(imgs_web)
 
+    # Si el cos del correu era curt i el text real venia d'un enllaç web, comprovam també aquesta huella
+    duplicat_web = False
+    if not huella_contingut and textos_web:
+        huella_contingut, text_norm_duplicat = calcular_huella_contingut("\n\n".join(textos_web))
+        if not es_editor and not es_correccio and huella_contingut:
+            clau_hash = f"HASH_TEXT:{huella_contingut}"
+            if (hashes_processats and clau_hash in hashes_processats) or _es_text_quasi_duplicat(text_norm_duplicat, textos_processats_tanda):
+                print(f"  -> [DUPLICAT CONTINGUT WEB] Text d'enllaç idèntic a un correu ja processat (hash {huella_contingut[:12]}).")
+                duplicat_web = True
+
+    if duplicat_web:
+        return {
+            "message_id": message_id,
+            "assumpte": assumpte,
+            "remitent": remitent,
+            "es_editor": es_editor,
+            "web_remitent": web_remitent,
+            "data": data_str,
+            "cos_text": cos_text[:8000],
+            "adjunts_raw": "\n\n".join(adjunts_raw),
+            "adjunts_text": "\n\n".join(adjunts_text),
+            "textos_web": "\n\n".join(textos_web)[:15000],
+            "enllacos": [u for u in enllacos if not _es_url_index_generic(u)],
+            "videos_youtube": [],
+            "imatges": [],
+            "imatges_lectura": [],
+            "pdfs_escanejats": [],
+            "duplicat_contingut": True,
+            "huella_contingut": huella_contingut,
+            "text_norm_duplicat": text_norm_duplicat,
+        }
+
     imatges_html = list(imatges_inline_correu)
     imatges_lectura_html = list(imatges_lectura_inline)
     if not imatges_adjunts and not imatges_drive and not imatges_web and cos_html:
@@ -2758,6 +2932,9 @@ def parsejar_correu(raw_bytes, forcar_editor=False):
         "imatges": imatges_finals,
         "imatges_lectura": imatges_lectura_finals,
         "pdfs_escanejats": pdfs_escanejats[:1],
+        "duplicat_contingut": False,
+        "huella_contingut": huella_contingut,
+        "text_norm_duplicat": text_norm_duplicat,
     }
 
 
@@ -3408,6 +3585,7 @@ def executar_lector():
     ids_processats = carregar_registre_processats()
     set_ids = set() if IGNORAR_REGISTRE else set(ids_processats)
     entrades_wp = obtenir_entrades_recents_wp()
+    textos_processats_tanda = []
 
     data_des_de = (datetime.now() - timedelta(days=DIES_ENRERE_CORREUS)).strftime("%d-%b-%Y")
     print(f"Connectant a {IMAP_HOST} ({IMAP_USER}) per revisar correus des de {data_des_de} (ignorar_registre={IGNORAR_REGISTRE})...")
@@ -3513,31 +3691,62 @@ def executar_lector():
             print(f"  Avís: no s'han pogut obtenir els bytes de '{assumpte_prev}' (UID {uid}, possiblement esborrat o mogut).")
             continue
 
-        correu = parsejar_correu(raw_msg, forcar_editor=es_ed)
+        correu = parsejar_correu(
+            raw_msg,
+            forcar_editor=es_ed,
+            hashes_processats=set_ids,
+            textos_processats_tanda=textos_processats_tanda,
+        )
         if not correu["message_id"]:
             correu["message_id"] = msg_id
+
+        if correu.get("duplicat_contingut"):
+            if msg_id not in ids_processats:
+                ids_processats.append(msg_id)
+            set_ids.add(msg_id)
+            comptador_nous += 1
+            continue
 
         try:
             resultat = processar_amb_gemini(correu, entrades_wp)
             if es_ed or (resultat.get("es_noticia_cultural_mallorca") and not resultat.get("es_embargada")):
-                resum_nova = crear_entrada_wordpress(resultat, correu["imatges"])
-                entrades_wp.insert(0, f"{correu['assumpte']} | {resum_nova}")
-                if es_ed:
-                    pub_key = f"PUBLISHED:{msg_id}"
-                    if pub_key not in ids_processats:
-                        ids_processats.append(pub_key)
-                    set_ids.add(pub_key)
-                if resultat.get("es_cronica_integra") or es_cron:
-                    cron_key = f"PUBLISHED_CRONICA:{msg_id}"
-                    if cron_key not in ids_processats:
-                        ids_processats.append(cron_key)
-                    set_ids.add(cron_key)
+                es_dup_wp = False
+                titol_dup_wp = ""
+                if not es_ed and not es_assumpte_correccio(correu.get("assumpte")):
+                    es_dup_wp, titol_dup_wp = _titol_duplicat_en_wp(resultat.get("titol", ""), entrades_wp)
+
+                if es_dup_wp:
+                    print(f"  -> [DUPLICAT TITULAR WP] Descartat abans de publicar: massa similar a '{titol_dup_wp}'.")
+                else:
+                    resum_nova = crear_entrada_wordpress(resultat, correu["imatges"])
+                    data_avui = datetime.now().strftime("%Y-%m-%d")
+                    entrades_wp.insert(0, f"[{data_avui}] {resum_nova}")
+                    if es_ed:
+                        pub_key = f"PUBLISHED:{msg_id}"
+                        if pub_key not in ids_processats:
+                            ids_processats.append(pub_key)
+                        set_ids.add(pub_key)
+                    if resultat.get("es_cronica_integra") or es_cron:
+                        cron_key = f"PUBLISHED_CRONICA:{msg_id}"
+                        if cron_key not in ids_processats:
+                            ids_processats.append(cron_key)
+                        set_ids.add(cron_key)
             else:
                 print(f"  -> Descartat: {resultat.get('motiu_descart', 'No és notícia cultural de Mallorca')}")
 
             if msg_id not in ids_processats:
                 ids_processats.append(msg_id)
             set_ids.add(msg_id)
+
+            huella = correu.get("huella_contingut")
+            if not es_ed and huella:
+                hash_key = f"HASH_TEXT:{huella}"
+                if hash_key not in ids_processats:
+                    ids_processats.append(hash_key)
+                set_ids.add(hash_key)
+            if not es_ed and correu.get("text_norm_duplicat"):
+                textos_processats_tanda.append(correu["text_norm_duplicat"])
+
             comptador_nous += 1
             time.sleep(2)
         except requests.exceptions.ConnectTimeout as e:
