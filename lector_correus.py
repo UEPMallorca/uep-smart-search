@@ -121,6 +121,7 @@ SCHEMA_FASE1 = types.Schema(
     properties={
         "es_embargada": types.Schema(type=types.Type.BOOLEAN),
         "es_noticia_cultural_mallorca": types.Schema(type=types.Type.BOOLEAN),
+        "es_cronica_o_cobertura_posterior": types.Schema(type=types.Type.BOOLEAN),
         "motiu_descart": types.Schema(type=types.Type.STRING),
         "categoria_slug": types.Schema(type=types.Type.STRING),
         "titol": types.Schema(type=types.Type.STRING),
@@ -135,6 +136,7 @@ SCHEMA_FASE1 = types.Schema(
     required=[
         "es_embargada",
         "es_noticia_cultural_mallorca",
+        "es_cronica_o_cobertura_posterior",
         "motiu_descart",
         "categoria_slug",
         "titol",
@@ -460,7 +462,7 @@ def _obtenir_nom_fitxer_part(part):
         return decodificar_capcalera(nom).strip()
 
     for header_name, param_name in (("content-disposition", "filename"), ("content-type", "name")):
-        val = part.get_param(param_name, header=header_name)
+        val = part.get_param(param_name, header_name=header_name)
         if isinstance(val, tuple) and len(val) >= 3:
             try:
                 return val[2].encode("latin-1").decode(val[0] or "utf-8", errors="replace").strip()
@@ -524,7 +526,13 @@ def _es_text_quasi_duplicat(text_norm, textos_vistos_tanda, llindar=LLINDAR_SIMI
     return False
 
 
-def _titol_duplicat_en_wp(titol_nou, entrades_wp, dies_marge=DIES_ENRERE_CORREUS, llindar=LLINDAR_SIMILITUD_TITOL_WP):
+def _titol_duplicat_en_wp(
+    titol_nou,
+    entrades_wp,
+    dies_marge=DIES_ENRERE_CORREUS,
+    llindar=LLINDAR_SIMILITUD_TITOL_WP,
+    nomes_exacte=False,
+):
     """Comprova si el titular generat coincideix o és quasi idèntic a una entrada recent de WordPress."""
     nou_norm = _normalitzar_text_duplicat(titol_nou)
     if len(nou_norm) < 15:
@@ -556,6 +564,9 @@ def _titol_duplicat_en_wp(titol_nou, entrades_wp, dies_marge=DIES_ENRERE_CORREUS
 
         if nou_norm == ent_norm:
             return True, titol_ent_brut
+
+        if nomes_exacte:
+            continue
 
         ratio = SequenceMatcher(None, nou_norm, ent_norm).ratio()
         if ratio >= llindar:
@@ -3081,6 +3092,7 @@ Es publicarà íntegrament sense modificar el text de l'autor. La teva única ta
     metadades["titol"] = titol_final
     metadades["es_noticia_cultural_mallorca"] = True
     metadades["es_embargada"] = False
+    metadades["es_cronica_o_cobertura_posterior"] = True
     metadades["es_cronica_integra"] = True
     metadades["autor_nom"] = autor_cfg["nom_canon"]
     metadades["wp_author_id"] = wp_author_id
@@ -3101,13 +3113,14 @@ MODE EDICIÓ PRIORITÀRIA (`hola@salseoapp.com` — PUBLICACIÓ OBLIGATÒRIA):
 - Aquest correu prové del sistema d'edició d'UEP! Mallorca. **NO APLIQUIS CAP FILTRE DE DESCART**:
   * Estableix OBLIGATÒRIAMENT `"es_embargada": false`, `"es_noticia_cultural_mallorca": true` i `"motiu_descart": ""`.
   * Ignora el control de duplicats, el control d'embargaments i els filtres temàtics.
+  * Marca `"es_cronica_o_cobertura_posterior": true` si el text relata un acte ja celebrat (crònica, balanç, resum o discurs ja pronunciat); en cas contrari, `false`.
 - **L'EXCEPCIÓ DEL CORREU DE L'EDITOR NOMÉS SALTA FILTRES DE DESCART:** Aplica amb **EXACTAMENT LES MATEIXES NORMES** tota la TASCA 2 i tota la redacció periodística en català (sense exempcions d'idioma, estil, privadesa ni estructura).
 """
     else:
         bloc_filtratge = f"""
 TASCA 0 — CONTROL D'EMBARGAMENT DE PREMSA (PRIORITAT ABSOLUTA — PROHIBIT PUBLICAR):
 - Si el text, els adjunts o qualsevol imatge adjunta indiquen expressament que la informació és una **notícia embargada** (*"noticia embargada"*, *"nota embargada"*, *"sota embargament"*, *"bajo embargo"*, *"under embargo"*, *"no publicar fins a"*, *"prohibida la seva difusió fins"*, etc.), **NO ES POT PUBLICAR**.
-- Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
+- Retorna immediatament `"es_embargada": true`, `"es_noticia_cultural_mallorca": false`, `"es_cronica_o_cobertura_posterior": false` i `"motiu_descart": "Notícia embargada (prohibit publicar)"`.
 
 TASCA 1 — FILTRATGE D'ACTES CULTURALS, LLENGUA CATALANA, COMUNICATS I NOVETATS:
 1) **DEFENSA DE LA LLENGUA CATALANA I REIVINDICACIONS LINGÜÍSTIQUES I CULTURALS (PRIORITAT EDITORIAL — ACCEPTAR I PUBLICAR SEMPRE):**
@@ -3134,18 +3147,23 @@ TASCA 1 — FILTRATGE D'ACTES CULTURALS, LLENGUA CATALANA, COMUNICATS I NOVETATS
    - També s'accepten estrenes de cinema/plataformes (`"cinema"`) i llançaments musicals o discogràfics (`"musica"`) accessibles des de Mallorca, encara que no tinguin protagonistes locals.
    - **NOTA SOBRE EL CAMP JSON:** Encara que el camp es digui `"es_noticia_cultural_mallorca"`, marca'l **SEMPRE com a `true`** per a tots els casos vàlids d'aquest punt 6 i del punt 5.
 
-CONTROL ESTRICTE DE DUPLICATS VS. ACTUALITZACIONS I NOVES ACCIONS (MOLT IMPORTANT):
+CONTROL ESTRICTE DE DUPLICATS VS. ANUNCI PREVI, CRÒNICA POSTERIOR I ACTUALITZACIONS (MOLT IMPORTANT):
 Revisa aquest llistat d'entrades recents publicades o en esborrany a UEP! Mallorca:
 {entrades_wp_str}
 
-- **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet o comunicat ja publicat** sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa o un recordatori sense dades noves).
+- **ANUNCI PREVI VS. CRÒNICA / COBERTURA POSTERIOR (NO ÉS DUPLICAT — ACCEPTAR I PUBLICAR SEMPRE):**
+  * Si al llistat d'entrades recents només consta **l'anunci previ, la prèvia, el programa o la previsió** d'un acte (un pregó, concert, espectacle, gala, lliurament de premis, inauguració, presentació de llibre, festa popular, etc.), i aquest correu n'és la **crònica, balanç, resum, discurs pronunciat o cobertura posterior** de com ha anat l'acte (redacció en passat o present històric, declaracions realitzades durant l'acte, resum del pregó/intervenció, guanyadors, xifres d'assistència o fotografies de la celebració), **NO ÉS DUPLICAT**.
+  * En aquest cas, marca OBLIGATÒRIAMENT `"es_noticia_cultural_mallorca": true` i `"es_cronica_o_cobertura_posterior": true`.
+  * Una crònica posterior **NOMÉS** és duplicat si al llistat anterior ja consta publicada una **altra crònica o resum posterior** del mateix acte sense aportar dades ni declaracions noves.
+  * Per a anuncis previs, programes futurs, comunicats, ajudes o novetats editorials, marca `"es_cronica_o_cobertura_posterior": false`.
+- **NOMÉS ÉS DUPLICAT (DESCARTA amb `"es_noticia_cultural_mallorca": false`)** si el correu tracta **exactament del mateix fet o comunicat ja publicat** en la mateixa fase informativa sense aportar cap novetat substancial (per exemple: un reenviament idèntic de la mateixa nota de premsa o un recordatori sense dades noves).
 - **NO ÉS DUPLICAT (ACCEPTA I PUBLICA amb `"es_noticia_cultural_mallorca": true`)** si el correu aporta **fets nous, una evolució, una rèplica, un comunicat posterior o una nova acció** sobre un tema, reivindicació, certamen o polèmica ja tractat anteriorment a UEP! Mallorca.
 
 Descarta (`"es_noticia_cultural_mallorca": false`) si:
 - És una notícia embargada (`"es_embargada": true`).
 - És només una convocatòria de premsa, roda de premsa o un tràmit purament administratiu aliè al sector cultural (com paradistes o bases no culturals).
 - És un concurs escolar, local o autonòmic d'altres comunitats sense cap participant ni guanyador de Mallorca.
-- És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca.
+- És un duplicat exacte sense cap novetat respecte al llistat anterior d'UEP! Mallorca (recorda: una crònica o resum posterior d'un acte que abans només s'havia anunciat prèviament NO és duplicat).
 - És una **promoció comercial, sorteig, rifa, descompte, concurs per a clients o una simple felicitació genèrica de festes/Nadal** sense un llançament cultural concret (una nota de premsa sobre la publicació d'un llibre concret NO és promoció comercial i s'ha d'acceptar sempre).
 - Tracta de política partidista **aliena a la cultura i a la llengua catalana** (baralles internes de partits, urbanisme, trànsit, pressupostos generals, successos, esports o economia sense relació amb la cultura ni amb el català).
 - És spam no cultural, factures, avisos tècnics/administratius o correus personals.
@@ -3165,7 +3183,7 @@ LECTURA OBLIGATÒRIA D'IMATGES, COMUNICATS I CARTELLS:
 {bloc_filtratge}
 
 TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallorca": true` i `"es_embargada": false`):
-- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic **en català** de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Mai incloguis `[SPAM]`, la paraula `spam` ni dades de la firma del remitent. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**.
+- **Titular periodístic (`"titol"`):** Redacta un ÚNIC titular purament periodístic **en català** de màxim 60 caràcters amb noms o dades concretes, fugint del to institucional pla i sense clickbait. Mai incloguis `[SPAM]`, la paraula `spam` ni dades de la firma del remitent. Si és una actualització, rèplica o nou comunicat sobre un tema ja tractat, enfoca el titular directament en la **nova acció, resposta o comunicat**. Si és la crònica o cobertura posterior d'un acte ja anunciat prèviament (`"es_cronica_o_cobertura_posterior": true`), enfoca el titular en **el que ha passat o en el que s'ha dit** (una idea clau del discurs, una cita, un premiat, una xifra o una fita concreta) i evita repetir la fórmula de l'anunci previ.
 - **Toponímia:** Escriu SEMPRE "Palma" (PROHIBIT "Palma de Mallorca").
 - **Frase clau SEO (`"frase_clau"`):** Ha de ser concreta i vinculada al protagonista, títol o lloc real (2 a 4 paraules, p. ex. nom de l'autor/a, títol del llibre, grup o espectacle + context). **PROHIBIT** fer servir genèrics buits com *"novetats literàries"*, *"actualitat cultural"* o *"notícies culturals"*.
 - **Meta descripció:** Màxim 140 caràcters **en català** incloent la `frase_clau` (2 a 4 paraules en català). Mai incloguis dades de contacte o de la firma del remitent.
@@ -3173,7 +3191,8 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
 - **Vídeos de YouTube (`"videos_youtube_valids"`):** Si apareix la secció `VÍDEOS DE YOUTUBE DETECTATS AL COS DEL CORREU`, retorna la llista d'índexs numèrics (1, 2...) dels vídeos que pertanyin realment a aquesta notícia o acte (com a màxim {MAX_VIDEOS_YOUTUBE}). Descarta vídeos genèrics de canal corporatiu, vídeos de signatura o sense relació directa amb el fet principal. Si no n'hi ha cap o cap no encaixa, retorna `[]`.
 - **Camps d'esdeveniment (ACF — NOMÉS PER A L'AGENDA LOCAL DE MALLORCA):**
   - PROHIBIT copiar mai la data/hora d'enviament del correu.
-  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
+  - Si l'acte principal ja s'ha celebrat (`"es_cronica_o_cobertura_posterior": true`), deixa aquests tres camps buits `""` per no publicar un acte passat com a agenda futura (llevat que la nota anunciï clarament una altra cita futura concreta a Mallorca).
+  - Omple `"esdeveniment_data_iso"` ("YYYY-MM-DD"), `"esdeveniment_hora_iso"` ("HH:MM:SS") i `"esdeveniment_lloc"` **ÚNICAMENT** si l'acte presencial futur té lloc a **MALLORCA**. Si no té agenda o és fora de Mallorca, deixa'ls buits `""`.
 """
     contents = _construir_contents_multimodal(material_base, correu, paraules_font=paraules_font, incloure_imatges=True)
 
@@ -3190,6 +3209,7 @@ TASCA 2 — TITULAR PERIODÍSTIC I METADADES SEO (si `"es_noticia_cultural_mallo
         )
     )
     dades = _parsejar_json_segur(resp.text)
+    dades["es_cronica_o_cobertura_posterior"] = bool(dades.get("es_cronica_o_cobertura_posterior", False))
     if mode_editor:
         dades["es_embargada"] = False
         dades["es_noticia_cultural_mallorca"] = True
@@ -3218,6 +3238,15 @@ def _fase2_redactar_article_periodistic(material_base, correu, metadades, paraul
             "(entre 180 i 320 paraules), sense inventar ni afegir palla retòrica."
         )
 
+    bloc_post_acte = ""
+    if metadades.get("es_cronica_o_cobertura_posterior"):
+        bloc_post_acte = (
+            "\nENFOCAMENT DE CRÒNICA POSTERIOR (L'ACTE JA S'HA CELEBRAT):\n"
+            "- Redacta la peça com una **crònica periodística del que ha passat i del que s'ha dit** (NO com un anunci d'un acte futur). "
+            "Prioritza des del primer paràgraf el contingut del discurs/pregó/espectacle, els moments o records destacats, les cites literals (`«...»`), "
+            "les xifres d'assistència o premiats si consten. Si la nota també cita cites futures del mateix programa, deixa-les per al bloc final.\n"
+        )
+
     prompt_redaccio = f"""
 Actua com una periodista jove, feminista i experimentada de la secció de cultura del diari digital UEP! Mallorca.
 - **IDIOMA OBLIGATORI — SEMPRE EN CATALÀ (PROHIBIT PUBLICAR EN CASTELLÀ):** Encara que el correu original, l'assumpte, els adjunts o els enllaços estiguin escrits en **castellà** (o en qualsevol altre idioma), **TRADUEIX I REDACTA TOTA LA NOTÍCIA ÍNTEGRAMENT EN CATALÀ NATURAL I NORMATIU** (mantenint en el seu idioma original únicament els noms propis, entitats i títols oficials d'obres o premis). No copiis mai paràgrafs literals en castellà.
@@ -3225,7 +3254,7 @@ Actua com una periodista jove, feminista i experimentada de la secció de cultur
 Redacta una notícia periodística en català a partir del text, adjunt, enllaç o **imatges/comunicats adjunts** proporcionats. Aprofita al màxim cada dada real del material original (incloent tot el text dels adjunts TXT, RTF, DOC, PDF, Word, ODT, enllaços i de les imatges o cartells adjunts) i escriu amb rigor informatiu, precisió i pols periodístic real.
 
 {instruccio_extensio}
-
+{bloc_post_acte}
 LLISTA NEGRA DE CLIXÉS I FÓRMULES DE IA PROHIBIDES (NO LES ESCRIGUIS MAI):
 - PROHIBIT obrir amb frases tòpiques o poètiques buides com *"s'ha omplert de música i solidaritat"*, *"ha vibrat amb"*, *"un viatge sonor"*, *"una cita ineludible"*, *"una vetllada màgica"*. Entra DIRECTE al fet concret des de la primera paraula.
 - PROHIBIT usar crosses burocràtiques o de farciment com *"equipament cultural"*, *"del territori"*, *"espai de referència"*, *"per a la ciutadania"*, *"ha remarcat la importància"*, *"posa en valor"*, *"per la seva banda"*, *"catalitzadors socials"*, *"memòria col·lectiva"*, *"dinamització institucional"*.
@@ -3329,7 +3358,11 @@ def processar_amb_gemini(correu, entrades_existents_wp):
         metadades["videos_youtube"] = []
 
     metadades["es_editor"] = es_editor
-    etiqueta_log = "[TITULAR EDITOR]" if es_editor else "[TITULAR PERIODÍSTIC]"
+    etiqueta_log = (
+        "[TITULAR EDITOR]"
+        if es_editor
+        else ("[TITULAR CRÒNICA POST-ACTE]" if metadades.get("es_cronica_o_cobertura_posterior") else "[TITULAR PERIODÍSTIC]")
+    )
     print(f"  {etiqueta_log} {metadades.get('titol', '')}")
 
     html_article, model_usat = _fase2_redactar_article_periodistic(
@@ -3714,7 +3747,12 @@ def executar_lector():
                 es_dup_wp = False
                 titol_dup_wp = ""
                 if not es_ed and not es_assumpte_correccio(correu.get("assumpte")):
-                    es_dup_wp, titol_dup_wp = _titol_duplicat_en_wp(resultat.get("titol", ""), entrades_wp)
+                    es_post_acte = bool(resultat.get("es_cronica_o_cobertura_posterior"))
+                    es_dup_wp, titol_dup_wp = _titol_duplicat_en_wp(
+                        resultat.get("titol", ""),
+                        entrades_wp,
+                        nomes_exacte=es_post_acte,
+                    )
 
                 if es_dup_wp:
                     print(f"  -> [DUPLICAT TITULAR WP] Descartat abans de publicar: massa similar a '{titol_dup_wp}'.")
